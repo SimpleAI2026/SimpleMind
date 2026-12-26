@@ -104,6 +104,8 @@ vi.mock('simple-mind-map', () => {
       this.setTheme = vi.fn()
       this.setThemeConfig = vi.fn()
       this.setLayout = vi.fn()
+      this.destroy = vi.fn()
+      this.resize = vi.fn()
       this.getData = vi.fn(() => ({
         root: { data: { text: '主题' }, children: [] },
       }))
@@ -144,6 +146,11 @@ vi.mock('../src/utils.js', () => ({
   getThemeList: utilsMocks.getThemeList,
   buildCardHtml: (root) => `<html>${JSON.stringify(root || {})}</html>`,
   debugLog: vi.fn(),
+}))
+
+vi.mock('../src/themeList.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getThemeList: utilsMocks.getThemeList,
 }))
 
 vi.mock('../src/storage.js', () => ({
@@ -773,7 +780,7 @@ describe('aiGenerate', () => {
     const { wrapper, state } = await mountApp()
     state.aiPanelOpen = false
     await nextTick()
-    state.aiGenerate()
+    await state.aiGenerate()
     expect(state.aiPanelOpen).toBe(true)
     expect(state.aiPromptOpen).toBe(false)
     expect(aiMocks.generateText).not.toHaveBeenCalled()
@@ -1170,7 +1177,7 @@ describe('coverage edge branches', () => {
 
     state.activeNodes = [{ data: {} }]
     state.settings.depth = 'nope'
-    state.aiGenerate()
+    await state.aiGenerate()
     expect(state.aiPanelOpen).toBe(true)
 
     state.activeNodes = [{ data: { text: 'ok' } }]
@@ -1254,5 +1261,442 @@ describe('coverage edge branches', () => {
     const { wrapper, state } = await mountApp()
     expect(state.zoom).toBe(1)
     wrapper.unmount()
+  })
+})
+
+describe('editor runtime performance and cleanup', () => {
+  beforeEach(() => {
+    window.localStorage.removeItem('simplemind-ai-panel-open')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    window.localStorage.removeItem('simplemind-ai-panel-open')
+  })
+
+  it('coalesces panel drags and resizes the map after panel DOM updates', async () => {
+    const { wrapper, state, mm } = await mountApp()
+    vi.useFakeTimers()
+    const globalResize = vi.fn()
+    window.addEventListener('resize', globalResize)
+    try {
+      const observed = []
+      mm.resize.mockImplementation(() => {
+        observed.push(wrapper.find('#mindMapContainer').classes().includes('with-ai-panel'))
+      })
+
+      await state.aiGenerate()
+      await nextTick()
+      expect(mm.resize).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(32)
+      expect(mm.resize).toHaveBeenCalledTimes(1)
+      expect(observed).toEqual([true])
+
+      mm.resize.mockClear()
+      state.onChatPanelResize({ width: 420 })
+      state.onChatPanelResize({ detail: { width: 460 } })
+      state.onChatPanelResize({ width: 500 })
+      expect(state.aiPanelWidth).toBe(500)
+      expect(document.documentElement.style.getPropertyValue('--ai-panel-width')).toBe('500px')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(mm.resize).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(60)
+      expect(mm.resize).toHaveBeenCalledTimes(1)
+
+      mm.resize.mockClear()
+      observed.length = 0
+      state.aiPanelOpen = false
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(32)
+      expect(observed).toEqual([false])
+      expect(globalResize).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('resize', globalResize)
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    ['create', { type: 'create' }],
+    ['template', { type: 'template', content: 'default1.json' }],
+  ])('cleans up the editor after entering through %s', async (_name, action) => {
+    const warn = vi.spyOn(console, 'warn')
+    warn.mockClear()
+    const docRemove = vi.spyOn(document, 'removeEventListener')
+    const winRemove = vi.spyOn(window, 'removeEventListener')
+    const docAdd = vi.spyOn(document, 'addEventListener')
+    const winAdd = vi.spyOn(window, 'addEventListener')
+    try {
+      storageMocks.consumePendingEditorAction.mockReturnValueOnce(action)
+      const { wrapper, state, mm } = await mountApp()
+      expect(mm).toBeTruthy()
+      const visibility = docAdd.mock.calls.find(([type]) => type === 'visibilitychange')?.[1]
+      const click = docAdd.mock.calls.find(([type, fn]) => type === 'click' && fn === state.hideContextMenu)?.[1]
+      const pagehide = winAdd.mock.calls.find(([type]) => type === 'pagehide')?.[1]
+      expect(visibility).toBeTypeOf('function')
+      expect(pagehide).toBeTypeOf('function')
+
+      vi.useFakeTimers()
+      state.onChatPanelResize({ width: 450 })
+      state.settings.lineWidth = 9
+      await nextTick()
+      storageMocks.flushMindMapSave.mockClear()
+      let flushedBeforeDestroy = false
+      mm.destroy.mockImplementation(() => {
+        flushedBeforeDestroy = storageMocks.flushMindMapSave.mock.calls.length > 0
+      })
+      wrapper.unmount()
+
+      expect(mm.destroy).toHaveBeenCalledTimes(1)
+      expect(flushedBeforeDestroy).toBe(true)
+      expect(docRemove).toHaveBeenCalledWith('visibilitychange', visibility)
+      expect(winRemove).toHaveBeenCalledWith('pagehide', pagehide)
+      expect(click).toBeTypeOf('function')
+      expect(docRemove).toHaveBeenCalledWith('click', click)
+      mm.setThemeConfig.mockClear()
+      await vi.runOnlyPendingTimersAsync()
+      expect(mm.resize).not.toHaveBeenCalled()
+      expect(mm.setThemeConfig).not.toHaveBeenCalled()
+      const lifecycleWarnings = warn.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes('onUnmounted') || String(arg).includes('lifecycle')),
+      )
+      expect(lifecycleWarnings).toEqual([])
+    } finally {
+      docRemove.mockRestore()
+      winRemove.mockRestore()
+      docAdd.mockRestore()
+      winAdd.mockRestore()
+    }
+  })
+
+  it.each(['pending', 'query'])('does not create a map when unmounted during %s template loading', async (kind) => {
+    const constMod = await import('../src/const.js')
+    let resolveTemplate
+    const spy = vi.spyOn(constMod, 'loadExampleTemplate').mockImplementationOnce(
+      () => new Promise((resolve) => { resolveTemplate = resolve }),
+    )
+    try {
+      if (kind === 'pending') {
+        storageMocks.consumePendingEditorAction.mockReturnValueOnce({ type: 'template', content: 'default1.json' })
+      }
+      const router = await createTestRouter(kind === 'query' ? '/map?template=default1.json' : '/map')
+      const wrapper = mount(EditorView, { attachTo: document.body, global: { plugins: [router] } })
+      await flushPromises()
+      wrapper.unmount()
+      resolveTemplate({ data: { text: 'late' }, children: [] })
+      await flushPromises()
+      expect(mindMapState.instances).toHaveLength(0)
+      expect(storageMocks.saveMindMapData).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('applies a selected theme once and still applies default and custom settings', async () => {
+    const { wrapper, state, mm } = await mountApp()
+    vi.useFakeTimers()
+    try {
+      mm.setThemeConfig.mockClear()
+      state.settings.theme = 'dark'
+      await nextTick()
+      await nextTick()
+      vi.advanceTimersByTime(120)
+      expect(mm.setTheme).toHaveBeenCalledTimes(1)
+      expect(mm.setTheme).toHaveBeenCalledWith('dark')
+      expect(mm.setThemeConfig).not.toHaveBeenCalled()
+
+      state.settings.lineWidth = 7
+      await nextTick()
+      vi.advanceTimersByTime(120)
+      expect(mm.setThemeConfig).toHaveBeenCalledTimes(1)
+      expect(mm.setThemeConfig).toHaveBeenLastCalledWith(expect.objectContaining({ lineWidth: 7 }))
+
+      mm.setThemeConfig.mockClear()
+      state.settings.theme = ''
+      await nextTick()
+      await nextTick()
+      vi.advanceTimersByTime(120)
+      expect(mm.setTheme).toHaveBeenLastCalledWith('')
+
+      // The default entry has theme data; an entry without data explicitly applies configuration.
+      mm.setThemeConfig.mockClear()
+      state.settings.theme = 'missing-theme'
+      await nextTick()
+      vi.advanceTimersByTime(120)
+      expect(mm.setThemeConfig).toHaveBeenCalledTimes(1)
+
+      mm.setThemeConfig.mockClear()
+      state.settings.theme = 'dark'
+      await nextTick()
+      state.settings.lineStyle = 'straight'
+      await nextTick()
+      vi.advanceTimersByTime(120)
+      expect(mm.setThemeConfig).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows card loading before generating and revokes URLs on reopen, close, and failure', async () => {
+    const { wrapper, state, mm } = await mountApp()
+    let count = 0
+    URL.createObjectURL.mockImplementation(() => 'blob:card-' + (++count))
+    URL.revokeObjectURL.mockClear()
+    mm.getData.mockClear()
+    try {
+      const first = state.showCardModal()
+      expect(state.cardModalOpen).toBe(true)
+      expect(state.isCardLoading).toBe(true)
+      await nextTick()
+      expect(document.body.querySelector('.card-loading')).toBeTruthy()
+      expect(mm.getData).not.toHaveBeenCalled()
+      await first
+      expect(state.isCardLoading).toBe(false)
+      expect(state.cardHtmlUrl).toBe('blob:card-1')
+
+      await state.showCardModal()
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:card-1')
+      expect(state.cardHtmlUrl).toBe('blob:card-2')
+
+      state.cardModalOpen = false
+      await nextTick()
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:card-2')
+      expect(state.cardHtmlUrl).toBe('')
+
+      const cancelled = state.showCardModal()
+      state.cardModalOpen = false
+      await cancelled
+      expect(count).toBe(2)
+      expect(state.cardHtmlUrl).toBe('')
+
+      mm.getData.mockImplementationOnce(() => { throw new Error('failed cards') })
+      await state.showCardModal()
+      expect(utilsMocks.showError).toHaveBeenCalled()
+      expect(state.cardModalOpen).toBe(false)
+      expect(state.isCardLoading).toBe(false)
+      expect(state.cardHtmlUrl).toBe('')
+
+      await state.showCardModal()
+      const last = state.cardHtmlUrl
+      wrapper.unmount()
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith(last)
+    } finally {
+      if (wrapper.vm.$.isUnmounted !== true) wrapper.unmount()
+      URL.createObjectURL.mockReset()
+      URL.createObjectURL.mockReturnValue('blob:card')
+    }
+  })
+})
+
+describe('editor appearance and context menu bounds', () => {
+  it('syncs dark appearance and language with the document', async () => {
+    const original = utilsMocks.getThemeList.getMockImplementation()
+    utilsMocks.getThemeList.mockImplementation(() => original().map((item) =>
+      item.value === 'dark' ? { ...item, dark: true } : item,
+    ))
+    try {
+      const { wrapper, state } = await mountApp()
+      state.settings.theme = 'dark'
+      state.settings.language = 'en-US'
+      await nextTick()
+      await nextTick()
+      expect(document.documentElement.dataset.theme).toBe('dark')
+      expect(document.documentElement.lang).toBe('en-US')
+      const { theme } = await import('ant-design-vue')
+      expect(state.antThemeConfig.algorithm).toBe(theme.darkAlgorithm)
+      expect(state.getThemeOptionColor(state.themeList.find((item) => item.value === 'mint'))).toBe('#1f2937')
+      expect(state.getThemeOptionColor(state.themeList.find((item) => item.value === 'dark'))).toBe('#ffffff')
+
+      state.settings.theme = ''
+      state.settings.language = 'zh-CN'
+      await nextTick()
+      await nextTick()
+      expect(document.documentElement.dataset.theme).toBe('light')
+      expect(document.documentElement.lang).toBe('zh-CN')
+      expect(state.antThemeConfig.algorithm).toBe(theme.defaultAlgorithm)
+      wrapper.unmount()
+    } finally {
+      utilsMocks.getThemeList.mockImplementation(original)
+    }
+  })
+
+  it.each([
+    ['bottom-right', 5000, 5000],
+    ['top-left', -30, -30],
+    ['middle', 20, 30],
+  ])('keeps the context menu inside the viewport at %s', async (where, x, y) => {
+    const { wrapper, state } = await mountApp()
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      if (this.classList?.contains('context-menu')) {
+        return { width: 180, height: 280, top: 0, left: 0, right: 180, bottom: 280, x: 0, y: 0, toJSON() {} }
+      }
+      return { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() {} }
+    })
+    try {
+      await mindMapState.handlers.node_contextmenu(
+        { clientX: x, clientY: y, preventDefault: vi.fn(), stopPropagation: vi.fn() },
+        { data: { text: 'node' } },
+      )
+      await nextTick()
+      const menu = wrapper.find('.context-menu')
+      expect(menu.exists()).toBe(true)
+      expect(menu.findAll('.menu-item')).toHaveLength(8)
+      if (where === 'bottom-right') {
+        expect(state.left).toBe(window.innerWidth - 180 - 8)
+        expect(state.top).toBe(window.innerHeight - 280 - 8)
+      } else if (where === 'top-left') {
+        expect(state.left).toBe(8)
+        expect(state.top).toBe(8)
+      } else {
+        expect(state.left).toBe(30)
+        expect(state.top).toBe(40)
+      }
+    } finally {
+      rectSpy.mockRestore()
+      wrapper.unmount()
+    }
+  })
+})
+
+describe('editor fallback and asynchronous edge cases', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    window.localStorage.removeItem('simplemind-ai-panel-open')
+  })
+
+  it('maps fallback chat themes and exposes host tools for the current selection', async () => {
+    const { wrapper, state, mm } = await mountApp()
+    state.settings.theme = 'missing'
+    state.settings.backgroundColor = ''
+    state.settings.themeRootFillColor = ''
+    state.settings.thinkingModel = 'missing'
+    expect(state.simpleChatThemeStyle['--sc-primary']).toBe('#00c0b8')
+    expect(state.simpleChatThemeStyle['--sc-muted-bg']).toBe('#f5f5f5')
+    expect(state.autoChatSystemPrompt).toBeTruthy()
+
+    state.settings.theme = 'dark'
+    state.settings.themeRootFillColor = '#ffffff'
+    expect(state.simpleChatThemeStyle['--sc-primary']).toBe('#00c0b8')
+
+    const get = state.mindChatTools.find((tool) => tool.name === 'get_selected_node')
+    const add = state.mindChatTools.find((tool) => tool.name === 'add_child_nodes')
+    state.activeNodes = []
+    state.currentNode = { data: { text: 'current' } }
+    expect(await get.handler()).toMatchObject({ ok: true, text: 'current' })
+    state.activeNodes = [{ data: { text: 'active' } }]
+    expect(await add.handler({ children: [{ text: 'child' }] })).toMatchObject({ ok: true, added: 1 })
+
+    mm.getData.mockImplementationOnce(() => { throw new Error('no data') })
+    state.refreshMapChatId()
+    expect(state.mapChatId).toBe('default')
+    expect(state.chatStorageKey).toBe('simplemind-chat-default')
+
+    state.aiPanelOpen = true
+    await flushPromises()
+    state.onAiPanelOpenUpdate(true)
+    expect(state.aiPanelOpen).toBe(true)
+    state.aiPanelCloseArmed = true
+    state.onAiPanelOpenUpdate(false)
+    expect(state.aiPanelOpen).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('handles unavailable storage and resize errors without breaking navigation', async () => {
+    const { wrapper, state, mm } = await mountApp()
+    await state.ensureSimpleChatRuntime()
+    vi.useFakeTimers()
+    mm.resize.mockImplementation(() => { throw new Error('resize failed') })
+    state.onChatPanelResize({})
+    expect(state.aiPanelWidth).toBe(400)
+    await vi.advanceTimersByTimeAsync(160)
+    expect(mm.resize).toHaveBeenCalledTimes(1)
+
+    state.scheduleMindMapResize({ immediate: true })
+    await nextTick()
+    state.scheduleMindMapResize({ immediate: true })
+    await nextTick()
+
+    const styleSpy = vi.spyOn(document.documentElement.style, 'setProperty').mockImplementation(() => {
+      throw new Error('style unavailable')
+    })
+    try {
+      state.setAiPanelWidth(450)
+      expect(state.aiPanelWidth).toBe(450)
+    } finally {
+      styleSpy.mockRestore()
+    }
+
+    storageMocks.flushMindMapSave.mockImplementationOnce(() => { throw new Error('flush failed') })
+    storageMocks.saveSettingsToStorage.mockImplementationOnce(() => { throw new Error('save failed') })
+    state.goHome()
+    await flushPromises()
+    wrapper.unmount()
+    state.scheduleMindMapResize()
+    expect(mm.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports AI progress and handles unavailable secondary AI actions', async () => {
+    const { wrapper, state } = await mountApp()
+    aiMocks.checkBuiltinAvailability.mockRejectedValueOnce('offline')
+    expect(await state.refreshAiAvailability()).toEqual({ status: 'unavailable', reason: 'offline' })
+
+    aiMocks.checkBuiltinAvailability.mockResolvedValue('unused')
+    aiMocks.checkBuiltinAvailability.mockResolvedValue({ status: 'unavailable' })
+    await state.expandSystemPrompt()
+    expect(utilsMocks.showError).toHaveBeenCalled()
+
+    aiMocks.checkBuiltinAvailability.mockResolvedValue({ status: 'available' })
+    libaiMocks.expandPrompt.mockImplementationOnce(async ({ onDownloadProgress }) => {
+      onDownloadProgress(0.5)
+      return ''
+    })
+    await state.expandSystemPrompt()
+    expect(state.aiProgress).toBe(0.5)
+
+    state.activeNodes = [{ data: { text: 'root' } }]
+    state.aiPromptText = 'prompt'
+    aiMocks.generateText.mockImplementationOnce(async (_prompt, options) => {
+      options.onDownloadProgress(0.7)
+      return 'bad'
+    })
+    aiMocks.generateText.mockImplementationOnce(async (_prompt, options) => {
+      options.onDownloadProgress(0.9)
+      return '[]'
+    })
+    libaiMocks.extractIdeas.mockImplementationOnce(() => { throw new Error('bad json') })
+    await state.confirmAiGenerate()
+    expect(state.aiProgress).toBe(0.9)
+
+    aiMocks.checkBuiltinAvailability.mockResolvedValue({ status: 'unavailable' })
+    state.aiPromptText = 'prompt'
+    await state.confirmAiGenerate()
+    expect(state.isGenerating).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('continues creating a map when initial persistence fails', async () => {
+    storageMocks.consumePendingEditorAction.mockReturnValueOnce({ type: 'create' })
+    storageMocks.saveMindMapData.mockImplementationOnce(() => { throw new Error('quota') })
+    const created = await mountApp()
+    expect(created.mm).toBeTruthy()
+    storageMocks.flushMindMapSave.mockImplementationOnce(() => { throw new Error('quota') })
+    created.wrapper.unmount()
+    expect(created.mm.destroy).toHaveBeenCalledTimes(1)
+
+    const queried = await mountApp('/map?template=missing-template.json')
+    expect(queried.mm).toBeTruthy()
+    queried.wrapper.unmount()
+  })
+
+  it('restores a persisted panel and cancels its pending frame on unmount', async () => {
+    window.localStorage.setItem('simplemind-ai-panel-open', '1')
+    const { wrapper, state, mm } = await mountApp()
+    expect(state.aiPanelOpen).toBe(true)
+    vi.useFakeTimers()
+    state.scheduleMindMapResize({ immediate: true })
+    await nextTick()
+    wrapper.unmount()
+    await vi.runOnlyPendingTimersAsync()
+    expect(mm.destroy).toHaveBeenCalledTimes(1)
   })
 })

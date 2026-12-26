@@ -15,7 +15,7 @@ vi.mock('../src/storage.js', async (importOriginal) => {
   }
 })
 
-vi.mock('../src/utils.js', async (importOriginal) => {
+vi.mock('../src/themeList.js', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
@@ -118,5 +118,29 @@ describe('useAppSettings', () => {
     settings.value.theme = 'missing'
     await nextTick()
     expect(homeCssVars.value['--home-line']).toBeTruthy()
+  })
+})
+
+describe('document appearance with shared settings', () => {
+  it('follows the shared theme and language settings', async () => {
+    const { effectScope } = await import('vue')
+    const { useAppSettings } = await import('../src/composables/useAppSettings.js')
+    const { useDocumentAppearance } = await import('../src/composables/useDocumentAppearance.js')
+    const scope = effectScope()
+    scope.run(() => {
+      const { settings, themeList } = useAppSettings()
+      const appearance = useDocumentAppearance(settings, themeList)
+      expect(appearance.isDark.value).toBe(false)
+      settings.value.theme = 'dark'
+      settings.value.language = 'en-US'
+      return nextTick().then(() => {
+        expect(document.documentElement.dataset.theme).toBe('dark')
+        expect(document.documentElement.lang).toBe('en-US')
+        expect(appearance.isDark.value).toBe(true)
+      })
+    })
+    await nextTick()
+    await nextTick()
+    scope.stop()
   })
 })

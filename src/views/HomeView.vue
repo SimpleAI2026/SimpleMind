@@ -1,12 +1,5 @@
 <template>
-  <a-config-provider
-    :theme="{
-      token: {
-        colorPrimary: settings.themeRootFillColor || '#00c0b8',
-        borderRadius: 8,
-      },
-    }"
-  >
+  <a-config-provider :theme="antThemeConfig">
     <div class="home-shell" :style="homeCssVars">
       <header class="home-header">
         <div class="home-brand">SimpleMind</div>
@@ -28,7 +21,7 @@
               :value="item.value"
               :style="{
                 backgroundColor: item.theme?.backgroundColor || DEFAULT_CANVAS_BACKGROUND,
-                color: item.dark ? '#ffffff' : 'inherit',
+                color: getThemeOptionColor(item),
               }"
             >
               {{ item.name }}
@@ -100,10 +93,13 @@ import { useRouter } from 'vue-router'
 import { languageOptions, messages, getTemplateCards } from '../const.js'
 import { setPendingEditorAction } from '../storage.js'
 import { useAppSettings } from '../composables/useAppSettings.js'
+import { useDocumentAppearance } from '../composables/useDocumentAppearance.js'
+import { getThemeOptionColor } from '../themeList.js'
 import { checkBuiltinAvailability, builtinPromptAI } from '../ai/generateText.js'
 
 const router = useRouter()
 const { settings, themeList, homeCssVars, persist, DEFAULT_CANVAS_BACKGROUND } = useAppSettings()
+const { antThemeConfig } = useDocumentAppearance(settings, themeList)
 const templateCards = getTemplateCards()
 
 const t = (key) => messages[settings.value.language]?.[key] ?? key
@@ -196,8 +192,12 @@ const openTemplate = (card) => {
 
 <style scoped>
 .home-shell {
+  display: flex;
+  flex-direction: column;
   min-height: 100vh;
-  color: var(--home-fg, #1f2937);
+  color: var(--home-fg, var(--chrome-text));
+  font-family: var(--font-sans);
+  background-color: var(--home-bg, var(--page-bg));
   background:
     radial-gradient(ellipse 80% 50% at 50% -10%, color-mix(in srgb, var(--home-accent) 28%, transparent), transparent 70%),
     linear-gradient(180deg, color-mix(in srgb, var(--home-bg) 92%, #000 8%), var(--home-bg));
@@ -217,32 +217,49 @@ const openTemplate = (card) => {
   pointer-events: none;
 }
 
+.home-header,
+.home-main,
+.home-ai-footer {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--home-max-width, 1440px);
+  margin-inline: auto;
+  padding-inline: var(--home-padding-inline);
+}
+
 .home-header {
   position: relative;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 20px 28px;
+  gap: var(--space-4);
+  padding-block: var(--space-5);
 }
 
 .home-brand {
   font-size: 22px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  background: linear-gradient(120deg, var(--home-fg), var(--home-accent));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--home-fg, var(--chrome-text));
+}
+
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .home-brand {
+    background: linear-gradient(120deg, var(--home-fg), var(--home-accent));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
 }
 
 .home-controls {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   flex-wrap: wrap;
   justify-content: flex-end;
+  min-width: 0;
 }
 
 .home-select {
@@ -253,41 +270,70 @@ const openTemplate = (card) => {
   min-width: 140px;
 }
 
+.home-select :deep(.ant-select-selector) {
+  background: var(--chrome-bg) !important;
+  border-color: var(--chrome-border-strong) !important;
+  border-radius: var(--radius-sm) !important;
+  color: var(--chrome-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.home-select :deep(.ant-select-selection-item),
+.home-select :deep(.ant-select-arrow) {
+  color: var(--chrome-text);
+}
+
 .home-main {
   position: relative;
   z-index: 1;
-  padding: 8px 28px 48px;
+  flex: 1 1 auto;
+  padding-block: var(--space-2) 48px;
 }
 
 .home-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 16px;
+  align-items: stretch;
+  gap: var(--space-4);
 }
 
 .home-card {
   appearance: none;
+  font: inherit;
   border: 1px solid var(--home-card-border);
   background: var(--home-card-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-radius: 12px;
-  padding: 16px;
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
   min-height: 140px;
   text-align: left;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   color: inherit;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
-  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  box-shadow: var(--shadow-sm);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+  transition: transform var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out), border-color var(--motion-base) var(--ease-out);
 }
 
-.home-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--home-accent) 45%, transparent);
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--home-accent) 18%, rgba(0, 0, 0, 0.08));
+@media (hover: hover) and (pointer: fine) {
+  .home-card:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--home-accent) 45%, transparent);
+    box-shadow: var(--shadow-md);
+  }
+}
+
+.home-card:active {
+  transform: translateY(0) scale(0.99);
+  border-color: var(--home-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.home-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 .home-card-create {
@@ -311,12 +357,13 @@ const openTemplate = (card) => {
 
 .home-card-badge {
   align-self: flex-start;
+  max-width: 100%;
   font-size: 11px;
   font-weight: 500;
-  padding: 2px 8px;
+  padding: 2px var(--space-2);
   border-radius: 999px;
   background: color-mix(in srgb, var(--home-accent) 16%, transparent);
-  color: var(--home-accent);
+  color: color-mix(in srgb, var(--home-accent) 55%, var(--home-fg));
 }
 
 .home-card-title {
@@ -324,12 +371,13 @@ const openTemplate = (card) => {
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
 .home-card-desc {
   font-size: 13px;
   color: var(--home-muted);
-  line-height: 1.5;
+  line-height: var(--line-height-base);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -337,19 +385,48 @@ const openTemplate = (card) => {
 }
 
 @media (max-width: 600px) {
+  .home-shell {
+    --home-padding-inline: 16px;
+  }
   .home-header {
-    padding: 16px;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    padding-block: var(--space-4);
+  }
+  .home-controls {
+    flex: 1 1 100%;
+    width: 100%;
+    justify-content: flex-start;
+    gap: var(--space-2);
+  }
+  .home-select,
+  .home-select-theme {
+    flex: 1 1 0;
+    min-width: 0;
   }
   .home-main {
-    padding: 4px 16px 32px;
+    padding-block: var(--space-1) 32px;
   }
   .home-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--space-2);
   }
   .home-card {
     min-height: 128px;
-    padding: 12px;
+    padding: var(--space-3);
+    contain-intrinsic-size: auto 128px;
+  }
+  .home-card-desc {
+    -webkit-line-clamp: 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-card,
+  .home-card:hover,
+  .home-card:active {
+    transform: none;
+    transition: none;
   }
 }
 </style>

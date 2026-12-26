@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { loadSettings, saveSettings } from '../storage.js'
-import { getThemeList } from '../utils.js'
+import { getThemeList, getThemeMeta } from '../themeList.js'
 
 const DEFAULT_CANVAS_BACKGROUND = '#f5f5f5'
 const DEFAULT_LINE_COLOR = '#549688'
@@ -58,20 +58,20 @@ export function useAppSettings() {
   )
 
   const homeCssVars = computed(() => {
-    const target = themeList.find((item) => item.value === settings.value.theme)
-    const theme = target?.theme || {}
+    const meta = getThemeMeta(themeList, settings.value.theme)
+    const theme = meta.theme
     const bg = theme.backgroundColor || settings.value.backgroundColor || DEFAULT_CANVAS_BACKGROUND
     const line = theme.lineColor || settings.value.lineColor || DEFAULT_LINE_COLOR
     let accent = theme?.root?.fillColor || settings.value.themeRootFillColor || '#00c0b8'
     if (accent === '#fff' || accent === 'rgb(255, 255, 255)') accent = '#00c0b8'
-    const dark = !!target?.dark
+    const dark = meta.dark
     return {
       '--home-bg': bg,
       '--home-accent': accent,
       '--home-line': line,
       '--home-fg': dark ? '#f5f5f5' : '#1f2937',
       '--home-muted': dark ? 'rgba(255,255,255,0.65)' : 'rgba(31,41,55,0.65)',
-      '--home-card-bg': dark ? 'rgba(15,23,42,0.72)' : 'rgba(255,255,255,0.92)',
+      '--home-card-bg': dark ? 'rgba(15,23,42,0.96)' : 'rgba(255,255,255,0.96)',
       '--home-card-border': dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.06)',
       '--home-grid': dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)',
       '--color-primary': accent,

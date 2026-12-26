@@ -1,9 +1,9 @@
 import { thinkingModels } from './const.js'
+import { NANO_MAX_COUNT } from './ai/constants.js'
 import { jsonrepair } from 'jsonrepair'
 import { generateText } from './ai/generateText.js'
 
-/** Cap first-level width for on-device Nano context windows. */
-export const NANO_MAX_COUNT = 4
+export { NANO_MAX_COUNT }
 
 /**
  * Build a mind-map generation prompt tuned for Chrome Built-in AI (Gemini Nano).

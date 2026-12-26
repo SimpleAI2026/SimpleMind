@@ -14,7 +14,6 @@ import Drag from 'simple-mind-map/src/plugins/Drag.js'
 import MindMapLayoutPro from 'simple-mind-map/src/plugins/MindMapLayoutPro.js'
 import Themes from 'simple-mind-map-plugin-themes'
 import cardTemplate from './templates/card.html?raw'
-import themeList from 'simple-mind-map-plugin-themes/themeList'
 import { messages } from './const.js'
 import { SETTINGS_KEY } from './storage.js'
 
@@ -325,17 +324,4 @@ export function switchTextNoteMode(mindMap, mode = 'detail', options = {}) {
     }
 }
 
-export function getThemeList() {
-    return [
-        {
-            name: '默认',
-            value: '',
-            theme: {
-                backgroundColor: '#f5f5f5',
-                lineColor: '#549688',
-                lineWidth: 2,
-            }
-        }, 
-        ...themeList
-    ];
-}
+export { getThemeList } from './themeList.js'

@@ -9,11 +9,22 @@
 - 脑图 Editor **不得**再提供「设置思考模版」toolbar 入口或同功能 Drawer；换模板回 Home。
 - Editor 提供显式 **「返回主页」** 入口。
 
+## 计划与变更（OpenSpec）
+
+新功能、重构或行为变化一律走 OpenSpec（`proposal → specs → design → tasks`），不新建 `plan/` 目录。`openspec/specs/<capability>/spec.md` 是现状基线，先查再动手。旧 `plan/` 文档已迁入 `openspec/changes/archive/`（原文逐字保存在各归档的 `design.md`）。
+
+1. `openspec --version`（本机 CLI 位于 `/Users/linkxzhou/.local/bin/openspec`）；未安装用 `curl -fsSL https://openspec.dev/cli/install.sh | sh`。未初始化则 `openspec init`（已初始化过其他工具用 `openspec update`）。
+2. `openspec new change <change-id> --description "…"`，`<change-id>` 用动词开头的 kebab-case。
+3. 按 `openspec instructions --change <id> <artifact>` 依次产出 `proposal.md`、`specs/**`、`design.md`、`tasks.md`；纯重构 / 工具 / 文档类在 `.openspec.yaml` 设 `skip_specs: true`，不编造需求。产物按 `openspec/config.yaml` 使用 zh-CN，保留英文结构标题与 SHALL/MUST。
+4. `openspec validate <change-id> --strict` 通过后按 `tasks.md` 实施，完成后 `openspec archive <change-id>`，delta 合入 `specs/`。
+
+当前基线：`home-navigation`、`editor-toolbar`、`chrome-extension`、`builtin-ai`、`simplechat-panel`、`testing-coverage`、`performance/runtime-baseline`。进行中的变更见 `openspec list`。
+
 ## 技术栈
 - 保持 Vue 3 + Vite + Ant Design Vue + simple-mind-map 现有栈；路由使用 vue-router（`/` Home，`/map` Editor），勿换框架。
 
 ## UI 约束
-- Editor 工具栏按钮顺序遵守 `plan/ui-polish.md` 冻结序列，并去掉「设置思考模版」按钮后其余顺序不变：
+- Editor 工具栏按钮顺序遵守 `openspec/specs/editor-toolbar/spec.md` 冻结序列（原 ui-polish 冻结序列去掉「设置思考模版」按钮后其余顺序不变）：
   `[- 100% +][<][>][+][🗑][↓][⇅][▦][⚙][AI生成]`（返回主页为导航入口，置于工具栏最前）。
 
 

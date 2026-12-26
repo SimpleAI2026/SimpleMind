@@ -98,3 +98,34 @@ describe('buildAutoChatSystemPrompt', () => {
     expect(prompt).not.toContain('Knowledge base')
   })
 })
+
+describe('SimpleChat tool fallback inputs', () => {
+  it('reads plain nodes and handles missing selection data', async () => {
+    const { createMindChatTools } = await import('../src/ai/simpleChatTools.js')
+    let selected = []
+    const mm = { execCommand: vi.fn() }
+    const [get, add] = createMindChatTools({ getMindMap: () => mm, getActiveNodes: () => selected })
+
+    expect((await get.handler()).ok).toBe(false)
+    selected = null
+    expect((await get.handler()).ok).toBe(false)
+
+    selected = [{}]
+    expect(await get.handler()).toEqual({
+      ok: true, text: '', note: '', nextSystemPrompt: '', uid: null, childCount: 0,
+    })
+    selected = [{ data: { text: 'a', note: 'n', nextSystemPrompt: 'p', uid: 'u' }, children: [1, 2] }]
+    expect(await get.handler()).toMatchObject({ text: 'a', note: 'n', nextSystemPrompt: 'p', uid: 'u', childCount: 2 })
+    selected = [{ getData: () => null }]
+    expect(await get.handler()).toMatchObject({ ok: true, text: '', childCount: 0 })
+
+    selected = [{ data: { text: 'parent' } }]
+    expect((await add.handler({})).ok).toBe(false)
+    const result = await add.handler({ children: [null, { text: ' child ', note: ' note ', nextSystemPrompt: ' next ' }, { text: 'b', note: ' ', nextSystemPrompt: ' ' }] })
+    expect(result).toEqual({ ok: true, added: 3, texts: ['未命名', 'child', 'b'] })
+    expect(mm.execCommand.mock.calls[0][2][1].data).toEqual({ text: 'child', note: 'note', nextSystemPrompt: 'next' })
+
+    const [, noMap] = createMindChatTools({ getMindMap: () => null, getActiveNodes: () => null })
+    expect(await noMap.handler({ children: [{ text: 'x' }] })).toEqual({ ok: false, error: 'Mind map is not ready' })
+  })
+})

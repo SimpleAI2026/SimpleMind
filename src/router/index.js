@@ -1,6 +1,5 @@
 import { createRouter } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
-import EditorView from '../views/EditorView.vue'
 import { createAppHistory } from './history.js'
 
 const routes = [
@@ -12,7 +11,7 @@ const routes = [
   {
     path: '/map',
     name: 'editor',
-    component: EditorView,
+    component: () => import('../views/EditorView.vue'),
   },
 ]
 

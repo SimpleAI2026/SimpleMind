@@ -39,3 +39,17 @@ describe('createAppHistory', () => {
     expect(createAppHistory('/')).toBeTruthy()
   })
 })
+
+describe('router code splitting', () => {
+  it('keeps home eager and lazy-loads the editor route', async () => {
+    const home = router.resolve('/')
+    const editor = router.resolve('/map')
+    const { default: HomeView } = await import('../src/views/HomeView.vue')
+    expect(home.matched[0].components.default).toBe(HomeView)
+    const loader = editor.matched[0].components.default
+    expect(typeof loader).toBe('function')
+    const loaded = await loader()
+    const { default: EditorView } = await import('../src/views/EditorView.vue')
+    expect(loaded.default).toBe(EditorView)
+  })
+})

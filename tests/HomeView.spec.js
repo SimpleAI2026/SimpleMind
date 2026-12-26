@@ -43,7 +43,7 @@ vi.mock('../src/storage.js', async (importOriginal) => {
   }
 })
 
-vi.mock('../src/utils.js', async (importOriginal) => {
+vi.mock('../src/themeList.js', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
@@ -62,6 +62,12 @@ vi.mock('../src/utils.js', async (importOriginal) => {
           lineWidth: 2,
           root: { fillColor: '#00c0b8' },
         },
+      },
+      {
+        name: 'dark',
+        value: 'dark',
+        dark: true,
+        theme: { backgroundColor: '#111827', lineColor: '#eee', lineWidth: 2 },
       },
     ]),
   }
@@ -234,6 +240,59 @@ describe('HomeView AI readiness', () => {
     const state = wrapper.vm.$.setupState
     await state.refreshAiAvailability()
     expect(state.aiStatus).toBe('unavailable')
+    wrapper.unmount()
+  })
+})
+
+describe('HomeView appearance', () => {
+  it('syncs document theme and language and keeps option text readable', async () => {
+    const { wrapper } = await mountHome()
+    const { theme } = await import('ant-design-vue')
+    const state = wrapper.vm.$.setupState
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.lang).toBe('zh-CN')
+
+    state.settings.theme = 'dark'
+    state.settings.language = 'en-US'
+    await flushPromises()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(document.documentElement.lang).toBe('en-US')
+    const provider = wrapper.findComponent({ name: 'AConfigProvider' })
+    const config = state.antThemeConfig
+    expect(config.algorithm).toBe(theme.darkAlgorithm)
+    expect(config.token.fontFamily).toContain('PingFang SC')
+    expect(provider.exists()).toBe(true)
+
+    const selects = wrapper.findAll('.home-select')
+    await selects[1].find('.ant-select-selector').trigger('mousedown')
+    await flushPromises()
+    const options = [...document.querySelectorAll('.ant-select-item-option')]
+    const mint = options.find((o) => o.textContent.trim() === 'mint')
+    const dark = options.find((o) => o.textContent.trim() === 'dark')
+    expect(mint).toBeTruthy()
+    expect(dark).toBeTruthy()
+    expect(mint.style.color).toBe('rgb(31, 41, 55)')
+    expect(dark.style.color).toBe('rgb(255, 255, 255)')
+
+    state.settings.theme = 'mint'
+    state.settings.language = 'zh-CN'
+    await flushPromises()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(state.antThemeConfig.algorithm).toBe(theme.defaultAlgorithm)
+    wrapper.unmount()
+  })
+
+  it('preserves the create card and the full template order', async () => {
+    const { wrapper } = await mountHome()
+    const { getTemplateCards } = await import('../src/const.js')
+    const expected = getTemplateCards()
+    const cards = wrapper.findAll('.home-card')
+    expect(cards).toHaveLength(expected.length + 1)
+    expect(cards[0].classes()).toContain('home-card-create')
+    expect(cards.slice(1).map((card) => card.find('.home-card-title').text())).toEqual(
+      expected.map((card) => card.name),
+    )
     wrapper.unmount()
   })
 })

@@ -1,12 +1,5 @@
 <template>
-  <a-config-provider
-    :theme="{
-      token: {
-        colorPrimary: settings.themeRootFillColor || '#00c0b8',
-        borderRadius: 8,
-      },
-    }"
-  >
+  <a-config-provider :theme="antThemeConfig">
     <div
       class="app-shell"
       :style="{ '--color-primary': settings.themeRootFillColor || '#00c0b8' }"
@@ -71,7 +64,7 @@
         type="button"
         class="ai-panel-edge-toggle"
         :title="t('aiPanel')"
-        @click="aiPanelOpen = true"
+        @click="openAiPanel"
     >
         <span class="ai-panel-edge-dot" :class="'status-' + aiStatus"></span>
         {{ t('aiPanel') }}
@@ -104,6 +97,7 @@
 
     <div
         v-if="show"
+        ref="contextMenuRef"
         class="context-menu"
         :style="{ left: `${left}px`, top: `${top}px` }"
     >
@@ -160,7 +154,7 @@
                                 :value="item.value"
                                 :style="{
                                     backgroundColor: item.theme?.backgroundColor || DEFAULT_CANVAS_BACKGROUND,
-                                    color: item.dark ? '#ffffff' : 'inherit'
+                                    color: getThemeOptionColor(item)
                                 }"
                             >
                                 {{ item.name }}
@@ -391,17 +385,58 @@ import {
     AppstoreOutlined,
     LoadingOutlined,
 } from '@ant-design/icons-vue'
-import { ref, shallowRef, onMounted, onUnmounted, h, watch, computed, nextTick } from 'vue'
+import { ref, shallowRef, onMounted, onUnmounted, h, watch, computed, nextTick, defineAsyncComponent } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import MindMap from "simple-mind-map"
-import { showError, exportMindMap, importFileToMindMap, switchTextNoteMode, getThemeList, buildCardHtml, debugLog } from '../utils.js'
-import { buildPrompt as libBuildPrompt, extractIdeas as libExtractIdeas, expandPrompt, NANO_MAX_COUNT } from '../libai.js'
-import { SimpleChatSidebar } from '../components/SimpleChatSidebar.js'
-import { loadSidebarWidth, clampSidebarWidth, SC_WIDTH_DEFAULT } from '../vendor/simplechat/index.js'
+import { showError, exportMindMap, importFileToMindMap, switchTextNoteMode, buildCardHtml, debugLog } from '../utils.js'
+import { getThemeList, getThemeOptionColor } from '../themeList.js'
+import { useDocumentAppearance } from '../composables/useDocumentAppearance.js'
+import { NANO_MAX_COUNT } from '../ai/constants.js'
 import { createMindChatTools, buildAutoChatSystemPrompt } from '../ai/simpleChatTools.js'
 import { loadSettings as loadSettingsFromStorage, saveSettings as saveSettingsToStorage, loadMindMapData, saveMindMapData, scheduleMindMapSave, flushMindMapSave, consumePendingEditorAction } from '../storage.js'
 import { layouts as layoutOptions, languageOptions, messages, fontFamilyOptions, iconList, loadExampleTemplate, thinkingModels } from '../const.js'
 import { parseFileAsPrompt } from '../parser.js'
+
+const DEFAULT_AI_PANEL_WIDTH = 400
+const AI_PANEL_RESIZE_DELAY_MS = 140
+let simpleChatRuntime = null
+let simpleChatPromise = null
+
+const ensureSimpleChatRuntime = () => {
+    if (!simpleChatPromise) {
+        simpleChatPromise = Promise.all([
+            import('../components/SimpleChatSidebar.js'),
+            import('../vendor/simplechat/index.js'),
+        ]).then(([, vendor]) => {
+            simpleChatRuntime = vendor
+            return vendor
+        }).catch((error) => {
+            simpleChatPromise = null
+            throw error
+        })
+    }
+    return simpleChatPromise
+}
+
+const SimpleChatSidebar = defineAsyncComponent({
+    loader: () => import('../components/SimpleChatSidebar.js').then((m) => m.SimpleChatSidebar || m.default),
+    loadingComponent: {
+        name: 'SimpleChatLoading',
+        render: () => h('div', { class: 'ai-side-panel-loading', 'aria-busy': 'true' }),
+    },
+    delay: 0,
+})
+
+let libAiPromise = null
+const loadLibAi = () => {
+    if (!libAiPromise) {
+        libAiPromise = import('../libai.js').catch((e) => {
+            libAiPromise = null
+            throw e
+        })
+    }
+    return libAiPromise
+}
 
 const THEME_CONFIG_DEBOUNCE_MS = 120
 const DEFAULT_CANVAS_BACKGROUND = '#f5f5f5'
@@ -445,6 +480,7 @@ const currentNode = shallowRef(null) // 当前右键节点
 const left = ref(0)                  // 菜单X坐标
 const top = ref(0)                   // 菜单Y坐标
 const show = ref(false)              // 是否显示菜单
+const contextMenuRef = ref(null)
 const clipboardData = ref(null)      // 剪贴板数据
 
 // 设置状态
@@ -507,20 +543,76 @@ const persistAiPanelOpen = (open) => {
 const aiPanelOpen = ref(loadAiPanelOpen())
 /** Ignore spurious sc-close / open=false during first paint / remount. */
 const aiPanelCloseArmed = ref(false)
-const aiPanelWidth = ref(typeof loadSidebarWidth === 'function' ? loadSidebarWidth() : SC_WIDTH_DEFAULT)
-const aiPanelWidthPx = computed(() => `${aiPanelWidth.value}px`)
+const aiPanelWidth = ref(DEFAULT_AI_PANEL_WIDTH)
+const aiPanelWidthPx = computed(() => String(aiPanelWidth.value) + 'px')
 
-const applyAiPanelWidth = (width, { resizeMap = true } = {}) => {
-    const next = clampSidebarWidth(Number(width) || SC_WIDTH_DEFAULT)
+let isUnmounted = false
+let disposeEditor = null
+let resizeTimer = null
+let resizeFrame = null
+let resizeVersion = 0
+
+const cancelMindMapResize = () => {
+    resizeVersion += 1
+    if (resizeTimer != null) {
+        clearTimeout(resizeTimer)
+        resizeTimer = null
+    }
+    if (resizeFrame != null) {
+        cancelAnimationFrame(resizeFrame)
+        resizeFrame = null
+    }
+}
+
+const runMindMapResize = () => {
+    if (isUnmounted) return
+    try {
+        mindMapRef.value?.resize?.()
+    } catch {}
+}
+
+const scheduleMindMapResize = ({ immediate = false } = {}) => {
+    if (isUnmounted) return
+    cancelMindMapResize()
+    if (immediate) {
+        const version = resizeVersion
+        nextTick(() => {
+            if (isUnmounted || version !== resizeVersion) return
+            resizeFrame = requestAnimationFrame(() => {
+                resizeFrame = null
+                runMindMapResize()
+            })
+        })
+    } else {
+        resizeTimer = setTimeout(() => {
+            resizeTimer = null
+            runMindMapResize()
+        }, AI_PANEL_RESIZE_DELAY_MS)
+    }
+}
+
+const setAiPanelWidth = (width) => {
+    const next = simpleChatRuntime
+        ? simpleChatRuntime.clampSidebarWidth(Number(width) || DEFAULT_AI_PANEL_WIDTH)
+        : DEFAULT_AI_PANEL_WIDTH
     aiPanelWidth.value = next
     try {
-        document.documentElement.style.setProperty('--ai-panel-width', `${next}px`)
+        document.documentElement.style.setProperty('--ai-panel-width', String(next) + 'px')
     } catch {}
-    if (resizeMap) {
-        try {
-            mindMapRef.value?.resize?.()
-            window.dispatchEvent(new Event('resize'))
-        } catch {}
+}
+
+const syncSimpleChatWidth = async () => {
+    try {
+        const vendor = await ensureSimpleChatRuntime()
+        if (isUnmounted) return false
+        setAiPanelWidth(vendor.loadSidebarWidth())
+        return true
+    } catch (e) {
+        if (!isUnmounted) {
+            setAiPanelWidth(DEFAULT_AI_PANEL_WIDTH)
+            console.warn('SimpleChat 加载失败：', e)
+        }
+        return false
     }
 }
 
@@ -543,7 +635,8 @@ const onAiPanelOpenUpdate = (v) => {
 
 const onChatPanelResize = (payload) => {
     const w = payload?.width ?? payload?.detail?.width
-    applyAiPanelWidth(w)
+    setAiPanelWidth(w)
+    scheduleMindMapResize()
 }
 
 
@@ -757,31 +850,50 @@ const cloneNodeData = (node) => {
     return copy
 }
 
+let cardGeneration = 0
+
+const revokeCardUrl = () => {
+    if (cardHtmlUrl.value) {
+        URL.revokeObjectURL(cardHtmlUrl.value)
+        cardHtmlUrl.value = ''
+    }
+}
+
 const showCardModal = async () => {
     if (!mindMapRef.value) {
         showError(t('createMapFirst'))
         return
     }
+    const generation = ++cardGeneration
+    revokeCardUrl()
     isCardLoading.value = true
+    cardModalOpen.value = true
+    await nextTick()
+    if (generation !== cardGeneration || isUnmounted) return
+    await new Promise((resolve) => requestAnimationFrame(() => resolve()))
+    if (generation !== cardGeneration || isUnmounted) return
     try {
         const data = mindMapRef.value.getData(true)
         const content = buildCardHtml(data?.root || {})
         const blob = new Blob([content], { type: 'text/html' })
+        revokeCardUrl()
         cardHtmlUrl.value = URL.createObjectURL(blob)
-        cardModalOpen.value = true
     } catch (e) {
+        revokeCardUrl()
+        cardModalOpen.value = false
         showError(t('cardViewFailed') || 'Card View Failed', String(e?.message || e))
     } finally {
-        isCardLoading.value = false
+        if (generation === cardGeneration) isCardLoading.value = false
     }
 }
 
 watch(cardModalOpen, (val) => {
-    if (!val && cardHtmlUrl.value) {
-        URL.revokeObjectURL(cardHtmlUrl.value)
-        cardHtmlUrl.value = ''
+    if (!val) {
+        cardGeneration += 1
+        isCardLoading.value = false
+        revokeCardUrl()
     }
-})
+}, { flush: 'sync' })
 
 // 校验是否选中节点
 const validateTargetNode = () => {
@@ -824,8 +936,11 @@ const saveSettings = () => {
     settingsOpen.value = false
 }
 
+const { antThemeConfig } = useDocumentAppearance(settings, themeList)
+
 // 监听主题变化
 let themeConfigTimer = null
+let suppressedConfig = null
 
 watch(
     () => [
@@ -839,6 +954,8 @@ watch(
     ([bgColor, lineColor, lineWidth, lineStyle, fontFamily, theme], 
     [oldBg, oldLine, oldWidth, oldStyle, oldFont, oldTheme]) => {
         if (mindMapRef.value) {
+            const suppressed = suppressedConfig
+            suppressedConfig = null
             if (theme !== oldTheme) {
                 if (themeConfigTimer != null) {
                     clearTimeout(themeConfigTimer)
@@ -854,9 +971,25 @@ watch(
                     const fillColor = targetTheme.theme?.root?.fillColor
                     settings.value.themeRootFillColor = (fillColor == '#fff' || 
                         fillColor == 'rgb(255, 255, 255)' ? '#00c0b8' : fillColor)
+                    if (
+                        settings.value.backgroundColor !== bgColor ||
+                        settings.value.lineColor !== lineColor ||
+                        settings.value.lineWidth !== lineWidth
+                    ) {
+                        suppressedConfig = [
+                            settings.value.backgroundColor,
+                            settings.value.lineColor,
+                            settings.value.lineWidth,
+                            lineStyle,
+                            fontFamily,
+                            theme,
+                        ]
+                    }
                     return
                 }
             }
+            if (suppressed && suppressed.every((value, index) =>
+                        Object.is(value, [bgColor, lineColor, lineWidth, lineStyle, fontFamily, theme][index]))) return
             const applyThemeConfig = () => {
                 if (!mindMapRef.value) return
                 mindMapRef.value.setThemeConfig({
@@ -896,6 +1029,7 @@ const expandSystemPrompt = async () => {
             showError(t('builtinAIUnavailable'))
             return
         }
+        const { expandPrompt } = await loadLibAi()
         const content = await expandPrompt({
             currentPrompt: settings.value.systemPrompt,
             language: settings.value.language,
@@ -1102,7 +1236,7 @@ const handleParsePromptUpload = async (file) => {
 // 8. AI 生成功能 (AI Generation)
 // -----------------------------------------------------------------------------
 
-const buildCurrentAiPrompt = () => {
+const buildCurrentAiPrompt = (libBuildPrompt) => {
     const baseNode = activeNodes.value?.[0]
     const baseText = getNodeText(baseNode)
     const nodeSystemPrompt = getNodeSystemPrompt(baseNode)
@@ -1120,15 +1254,24 @@ const buildCurrentAiPrompt = () => {
     }
 }
 
-/** Toolbar「AI生成」: open / focus SimpleChat sidebar (primary UX). */
-const aiGenerate = () => {
+const openAiPanel = async () => {
+    if (aiPanelOpen.value) return
+    const ready = await syncSimpleChatWidth()
+    if (isUnmounted) return
+    if (!ready) {
+        showError(t('aiGenerateFailed').replace('{msg}', 'SimpleChat'))
+        return
+    }
     aiPanelOpen.value = true
 }
+
+/** Toolbar「AI生成」: open / focus SimpleChat sidebar (primary UX). */
+const aiGenerate = () => openAiPanel()
 
 /** Secondary: open BuiltinPromptAI prompt modal (kept for confirmAiGenerate flow). */
 const openBuiltinAiPrompt = async () => {
     if (isGenerating.value) return
-    aiPanelOpen.value = true
+    void openAiPanel()
 
     if (!mindMapRef.value) {
         showError(t('createMapFirst'))
@@ -1141,7 +1284,15 @@ const openBuiltinAiPrompt = async () => {
         return
     }
 
-    const { baseText, prompt } = buildCurrentAiPrompt()
+    let libBuildPrompt
+    try {
+        const libai = await loadLibAi()
+        libBuildPrompt = libai.buildPrompt
+    } catch (e) {
+        showError(t('aiGenerateFailed').replace('{msg}', e?.message || String(e)))
+        return
+    }
+    const { baseText, prompt } = buildCurrentAiPrompt(libBuildPrompt)
     if (!baseText || baseText.trim().length === 0) {
         showError('请先选择一个节点或者输入一个主题')
         return
@@ -1182,6 +1333,7 @@ const confirmAiGenerate = async () => {
         }
 
         const { generateText } = await import('../ai/generateText.js')
+        const { buildPrompt: libBuildPrompt, extractIdeas: libExtractIdeas } = await loadLibAi()
         let text = await generateText(prompt, {
             onDownloadProgress: (loaded) => {
                 aiProgress.value = loaded
@@ -1235,20 +1387,58 @@ const confirmAiGenerate = async () => {
 // -----------------------------------------------------------------------------
 
 
-watch(aiPanelOpen, (open) => {
+watch(aiPanelOpen, (open, previous) => {
     persistAiPanelOpen(open)
-    if (open) {
-        applyAiPanelWidth(aiPanelWidth.value || loadSidebarWidth())
-    } else {
+    if (!open) {
         aiPanelCloseArmed.value = false
+    } else if (!simpleChatRuntime && previous !== undefined) {
+        void syncSimpleChatWidth().then((ready) => {
+            if (ready) scheduleMindMapResize({ immediate: true })
+        })
     }
-}, { immediate: true })
+    if (previous !== undefined) scheduleMindMapResize({ immediate: true })
+}, { immediate: true, flush: 'post' })
+
+watch(chatSidebarRef, (sidebar) => {
+    if (sidebar && aiPanelOpen.value) void clearChatHostSettingsSlot()
+}, { flush: 'post' })
+
+onUnmounted(() => {
+    if (isUnmounted) return
+    isUnmounted = true
+    cancelMindMapResize()
+    if (themeConfigTimer != null) {
+        clearTimeout(themeConfigTimer)
+        themeConfigTimer = null
+    }
+    try {
+        flushMindMapSave()
+    } catch (e) {
+        console.warn('写入 sessionStorage 失败：', e)
+    }
+    disposeEditor?.()
+    disposeEditor = null
+    const mindMap = mindMapRef.value
+    mindMapRef.value = null
+    mindMap?.destroy?.()
+    if (cardHtmlUrl.value) {
+        URL.revokeObjectURL(cardHtmlUrl.value)
+        cardHtmlUrl.value = ''
+    }
+})
 
 onMounted(async () => {
     loadSettings()
-    applyAiPanelWidth(loadSidebarWidth(), { resizeMap: false })
     refreshAiAvailability()
     if (aiPanelOpen.value) {
+        void syncSimpleChatWidth().then((ready) => {
+            if (isUnmounted) return
+            if (ready) {
+                scheduleMindMapResize({ immediate: true })
+            } else {
+                aiPanelOpen.value = false
+            }
+        })
         void clearChatHostSettingsSlot()
         void armAiPanelClose()
     }
@@ -1265,6 +1455,7 @@ onMounted(async () => {
     } else if (pending?.type === 'template' && pending.content) {
         try {
             const loaded = await loadExampleTemplate(pending.content)
+            if (isUnmounted) return
             if (loaded) {
                 initialData = loaded
                 try { saveMindMapData(loaded) } catch {}
@@ -1283,6 +1474,7 @@ onMounted(async () => {
     } else if (route.query?.template) {
         try {
             const loaded = await loadExampleTemplate(String(route.query.template))
+            if (isUnmounted) return
             if (loaded) {
                 initialData = loaded
                 try { saveMindMapData(loaded) } catch {}
@@ -1296,6 +1488,7 @@ onMounted(async () => {
         }
     }
 
+    if (isUnmounted) return
     const mindMap = new MindMap({
         el: document.getElementById('mindMapContainer'),
         enableFreeDrag: true,
@@ -1333,14 +1526,26 @@ onMounted(async () => {
     })
 
     // 节点右键菜单
-    mindMap.on('node_contextmenu', (e, node) => {
+    mindMap.on('node_contextmenu', async (e, node) => {
         e.preventDefault?.()
         e.stopPropagation?.()
         type.value = 'node'
-        left.value = e.clientX + 10
-        top.value = e.clientY + 10
+        const x = e.clientX + 10
+        const y = e.clientY + 10
+        const position = (width, height) => {
+            const margin = 8
+            left.value = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
+            top.value = Math.max(margin, Math.min(y, window.innerHeight - height - margin))
+        }
+        position(180, 280)
         show.value = true
         currentNode.value = node
+        await nextTick()
+        const menu = contextMenuRef.value
+        if (!isUnmounted && menu) {
+            const rect = menu.getBoundingClientRect()
+            position(rect.width || 180, rect.height || 280)
+        }
     })
 
     const flushPendingMindMap = () => {
@@ -1370,15 +1575,10 @@ onMounted(async () => {
     // 点击其他位置关闭右键菜单
     document.addEventListener('click', hideContextMenu)
 
-    onUnmounted(() => {
-        if (themeConfigTimer != null) {
-            clearTimeout(themeConfigTimer)
-            themeConfigTimer = null
-        }
-        flushPendingMindMap()
+    disposeEditor = () => {
         document.removeEventListener('visibilitychange', onVisibilityChange)
         window.removeEventListener('pagehide', flushPendingMindMap)
         document.removeEventListener('click', hideContextMenu)
-    })
+    }
 })
 </script>

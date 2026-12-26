@@ -51,7 +51,7 @@ export const SimpleChatSidebar = defineComponent({
       for (const t of props.tools || []) el.registerTool(t)
     }
 
-    function applyConfigAndTheme() {
+    function applyConfig() {
       const el = elRef.value
       if (!el) return
       const cfg = props.config || {}
@@ -69,6 +69,11 @@ export const SimpleChatSidebar = defineComponent({
       if (cfg.apiKey) el.apiKey = cfg.apiKey
       if (cfg.systemPrompt != null) el.systemPrompt = cfg.systemPrompt
 
+    }
+
+    function applyTheme() {
+      const el = elRef.value
+      if (!el) return
       const tid = resolvedThemeId()
       if (tid && typeof el.setTheme === 'function') {
         el.setTheme(tid, { persist: false })
@@ -79,6 +84,11 @@ export const SimpleChatSidebar = defineComponent({
       if (typeof el.applyThemeCss === 'function') {
         el.applyThemeCss(props.themeCss || '')
       }
+    }
+
+    function applyConfigAndTheme() {
+      applyConfig()
+      applyTheme()
     }
 
     function applyAll(forceTools = false) {
@@ -116,12 +126,21 @@ export const SimpleChatSidebar = defineComponent({
         props.config?.apiKey,
         props.config?.model,
         props.config?.systemPrompt,
-        props.open,
-        props.themeCss,
-        props.themeId,
-        props.theme,
+        props.config?.temperature,
+        props.config?.maxTokens,
+        props.config?.headers,
       ],
-      () => applyConfigAndTheme(),
+      () => applyConfig(),
+    )
+
+    watch(
+      () => [props.themeId, props.theme, props.themeCss],
+      () => applyTheme(),
+    )
+
+    watch(
+      () => props.open,
+      () => applyConfig(),
     )
 
     watch(
