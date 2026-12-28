@@ -269,7 +269,16 @@ describe('editor chrome polish', () => {
 
   it('styles the AI sidebar, loading shell, and edge toggle', () => {
     const panel = declarations('.ai-side-panel')
-    expect(panel).toContain('width: min(var(--ai-panel-width, 400px), 92vw)')
+    expect(panel).toContain('width: min(var(--ai-panel-width, 400px), 100vw)')
+    expect(panel).not.toContain('92vw')
+    expect(css).not.toContain('@media (max-width: 720px)')
+    expect(declarations('#mindMapContainer')).toContain('width: 100%')
+    expect(declarations('#mindMapContainer')).toContain('height: 100vh')
+    const docked = css.match(/@media \(min-width: 960px\) \{([\s\S]*?)\n\}/)?.[1] || ''
+    expect(docked).toContain('--ai-panel-effective-width: min(var(--ai-panel-width, 400px), calc(100vw - 360px))')
+    expect(docked).toContain('.app-shell.ai-panel-open #mindMapContainer.with-ai-panel')
+    expect(docked).toContain('width: calc(100% - var(--ai-panel-effective-width))')
+    expect(docked).toContain('left: calc((100vw - var(--ai-panel-effective-width)) / 2)')
     expect(panel).toContain('border-left: 1px solid var(--chrome-border)')
     expect(panel).toContain('box-shadow: var(--shadow-panel)')
     expect(declarations('.ai-side-panel-loading')).toContain('background: var(--chrome-bg-solid)')

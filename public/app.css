@@ -159,9 +159,11 @@ textarea {
 }
 
 #mindMapContainer {
+    width: 100%;
     max-width: 100%;
     min-height: 100vh;
     height: 100vh;
+    overflow: hidden;
 }
 
 #mindMapContainer * {
@@ -712,7 +714,8 @@ textarea {
 
 /* Editor right AI panel (in-page; main app is full tab) */
 #mindMapContainer.with-ai-panel {
-  max-width: calc(100% - var(--ai-panel-width, 400px));
+  width: 100%;
+  max-width: 100%;
 }
 
 .ai-panel-edge-toggle {
@@ -759,7 +762,7 @@ textarea {
   position: fixed;
   top: 0;
   right: 0;
-  width: min(var(--ai-panel-width, 400px), 92vw);
+  width: min(var(--ai-panel-width, 400px), 100vw);
   height: 100vh;
   z-index: 120;
   display: flex;
@@ -802,12 +805,26 @@ textarea {
   color: var(--sc-foreground, inherit);
 }
 
-@media (max-width: 720px) {
-  #mindMapContainer.with-ai-panel {
-    max-width: 100%;
+@media (min-width: 960px) {
+  .app-shell.ai-panel-open {
+    --ai-panel-effective-width: min(var(--ai-panel-width, 400px), calc(100vw - 360px));
   }
-  .ai-side-panel {
-    width: min(100vw, var(--ai-panel-width, 400px));
+  .app-shell.ai-panel-open #mindMapContainer.with-ai-panel {
+    width: calc(100% - var(--ai-panel-effective-width));
+    max-width: calc(100% - var(--ai-panel-effective-width));
+  }
+  .app-shell.ai-panel-open .ai-side-panel {
+    width: var(--ai-panel-effective-width);
+  }
+  .app-shell.ai-panel-open .toolbar {
+    left: calc((100vw - var(--ai-panel-effective-width)) / 2);
+    width: calc(100vw - var(--ai-panel-effective-width) - var(--space-4) * 2);
+  }
+  .app-shell.ai-panel-open .toolbar-inner {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-x: auto;
   }
 }
 

@@ -99,5 +99,16 @@
   "simpleChatWarn": "云端 API Key 仅建议个人/内网使用；生产请用同源代理。Chat ⚙ 设置会写入本机 localStorage（有 XSS 风险）。",
   "simpleChatAutoPromptHint": "系统提示会自动注入：知识库（设置→系统提示）+ 当前选中节点 + 思考模型 + 工具说明。",
   "simpleChatCloudHint": "云端 Base URL / API Key / Model 请在 Chat ⚙ 中配置。",
-  "builtinAIInChatHint": "内置 AI（Chrome Nano）请在 Chat ⚙ 中选择「Chrome 内置 AI」provider 查看状态与下载。"
+  "builtinAIInChatHint": "内置 AI（Chrome Nano）请在 Chat ⚙ 中选择「Chrome 内置 AI」provider 查看状态与下载。",
+  "simpleChatNewChat": "新会话",
+  "simpleChatThreads": "会话",
+  "simpleChatSettings": "设置",
+  "simpleChatClose": "关闭",
+  "simpleChatPlaceholder": "输入消息…",
+  "simpleChatComposerHint": "Enter 发送 · Shift+Enter 换行",
+  "simpleChatNanoToolHint": "当前为内置 Gemini Nano：不支持自动改图工具，仅提供文字建议；如需自动写入脑图请在 ⚙ 切换 OpenAI 兼容通道。",
+  "simpleChatSend": "发送",
+  "simpleChatStop": "停止",
+  "simpleChatEmptyTitle": "开始对话",
+  "simpleChatEmptySubtitle": "输入问题，或添加图片开始交流"
 }

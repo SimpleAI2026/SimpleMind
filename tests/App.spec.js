@@ -2,6 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
+const simpleChatMockState = vi.hoisted(() => ({
+  focusComposer: vi.fn(),
+  setHostSettingsSlot: vi.fn(),
+  getElement: vi.fn(() => null),
+}))
+
 const mindMapState = vi.hoisted(() => ({
   instances: [],
   handlers: {},
@@ -187,20 +193,23 @@ vi.mock('../src/parser.js', () => ({
 
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-vi.mock('../src/components/SimpleChatSidebar.js', () => ({
-  SimpleChatSidebar: {
+vi.mock('../src/components/SimpleChatSidebar.js', () => {
+  const comp = {
     name: 'SimpleChatSidebar',
-    props: ['open', 'config', 'tools', 'storageKey', 'layout', 'position', 'themeCss', 'themeStyle'],
-    emits: ['close', 'update:open'],
+    props: [
+      'open', 'config', 'tools', 'storageKey', 'settingsStorageKey', 'layout', 'position',
+      'themeCss', 'themeStyle', 'labels', 'features', 'onUploadFile',
+    ],
+    emits: ['close', 'update:open', 'resize', 'settings'],
+    methods: {
+      focusComposer() { return simpleChatMockState.focusComposer() },
+      setHostSettingsSlot(el) { return simpleChatMockState.setHostSettingsSlot(el) },
+      getElement() { return simpleChatMockState.getElement() },
+    },
     template: '<div class="simple-chat-mock" data-testid="simple-chat-mock">SimpleChat</div>',
-  },
-  default: {
-    name: 'SimpleChatSidebar',
-    props: ['open', 'config', 'tools', 'storageKey', 'layout', 'position', 'themeCss', 'themeStyle'],
-    emits: ['close', 'update:open'],
-    template: '<div class="simple-chat-mock" data-testid="simple-chat-mock">SimpleChat</div>',
-  },
-}))
+  }
+  return { SimpleChatSidebar: comp, default: comp }
+})
 
 vi.mock('../src/vendor/simplechat/index.js', () => ({
   SC_WIDTH_DEFAULT: 400,
@@ -278,6 +287,9 @@ beforeEach(() => {
   aiMocks.builtinPromptAI.ensureSession.mockResolvedValue({})
   parserMocks.parseFileAsPrompt.mockReset()
   parserMocks.parseFileAsPrompt.mockResolvedValue('parsed-kb')
+  simpleChatMockState.focusComposer.mockReset()
+  simpleChatMockState.setHostSettingsSlot.mockReset()
+  simpleChatMockState.getElement.mockReset().mockReturnValue(null)
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => ({
@@ -297,6 +309,9 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.localStorage.removeItem('simplemind-simplechat:settings')
+  window.localStorage.removeItem('simplemind-simplechat-settings-migrated')
+  document.documentElement.style.removeProperty('--ai-panel-width')
   document.body.innerHTML = ''
 })
 
@@ -844,19 +859,134 @@ describe('aiGenerate', () => {
     window.localStorage.removeItem('simplemind-ai-panel-open')
   })
 
-  it('ignores sc-close before close arming (no mount flicker collapse)', async () => {
+  it('closes without an arming gate, keeps aside mounted hidden, and reopens the same instance', async () => {
     window.localStorage.setItem('simplemind-ai-panel-open', '1')
     const { wrapper, state } = await mountApp()
+    await flushPromises()
     expect(state.aiPanelOpen).toBe(true)
-    // Simulate premature close before armAiPanelClose finishes
-    state.aiPanelCloseArmed = false
+    expect(state.aiPanelMounted).toBe(true)
+    const mockNode = wrapper.find('.simple-chat-mock').element
+
     state.onAiPanelClose()
-    expect(state.aiPanelOpen).toBe(true)
-    state.aiPanelCloseArmed = true
     state.onAiPanelClose()
+    await nextTick()
     expect(state.aiPanelOpen).toBe(false)
+    expect(state.aiPanelMounted).toBe(true)
+    expect(window.localStorage.getItem('simplemind-ai-panel-open')).toBe('0')
+    expect(wrapper.find('.ai-side-panel').exists()).toBe(true)
+    expect(wrapper.find('.ai-side-panel').element.style.display).toBe('none')
+    expect(wrapper.find('.ai-panel-edge-toggle').exists()).toBe(true)
+
+    await state.openAiPanel()
+    await flushPromises()
+    expect(state.aiPanelOpen).toBe(true)
+    expect(window.localStorage.getItem('simplemind-ai-panel-open')).toBe('1')
+    expect(wrapper.find('.simple-chat-mock').element).toBe(mockNode)
     wrapper.unmount()
     window.localStorage.removeItem('simplemind-ai-panel-open')
+  })
+
+  it('AI生成 focuses composer when already open without rebuilding or clearing config', async () => {
+    const { wrapper, state } = await mountApp()
+    expect(wrapper.find('.ai-side-panel').exists()).toBe(false)
+    await state.aiGenerate()
+    await flushPromises()
+    await nextTick()
+    expect(state.aiPanelOpen).toBe(true)
+    expect(simpleChatMockState.focusComposer.mock.calls.length).toBeGreaterThanOrEqual(1)
+    simpleChatMockState.focusComposer.mockClear()
+
+    await state.aiGenerate()
+    expect(simpleChatMockState.focusComposer).toHaveBeenCalledTimes(1)
+    expect(state.aiPanelOpen).toBe(true)
+    expect(state.aiPanelMounted).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('passes shared settings-storage-key, labels, features and keeps wrapper across storage-key change', async () => {
+    const { wrapper, state } = await mountApp()
+    await state.openAiPanel()
+    await flushPromises()
+    const chat = wrapper.findComponent({ name: 'SimpleChatSidebar' })
+    expect(chat.props('settingsStorageKey')).toBe('simplemind-simplechat')
+    expect(chat.props('features')).toEqual({ githubLink: false })
+    expect(chat.props('storageKey')).toBe('simplemind-chat-default')
+    expect(chat.props('labels').placeholder).toBeTruthy()
+    expect(state.simpleChatConfig).toEqual(expect.objectContaining({ systemPrompt: expect.any(String), temperature: expect.any(Number) }))
+    expect(state.simpleChatConfig).not.toHaveProperty('apiKey')
+
+    const domBefore = chat.element
+    const instanceBefore = chat.vm
+    state.mapChatId = 'map-2'
+    await flushPromises()
+    expect(chat.props('storageKey')).toBe('simplemind-chat-map-2')
+    expect(chat.element).toBe(domBefore)
+    expect(chat.vm).toBe(instanceBefore)
+    wrapper.unmount()
+  })
+
+  it('runs idempotent shared chat settings migration without copying keys into per-map settings', async () => {
+    window.localStorage.setItem('simplechat:settings', '123')
+    window.localStorage.setItem('simplemind-chat-map-a:settings', JSON.stringify({
+      apiBaseUrl: 'https://mapa.example/v1', model: 'm-a', rememberKey: false, apiKey: 'sk-must-not-persist', provider: 'openai',
+    }))
+    window.localStorage.setItem('simplemind-chat-map-b:settings', JSON.stringify({
+      apiBaseUrl: 'https://mapb.example/v1', model: 'm-b', apiKey: 'sk-remembered', rememberKey: true, provider: 'openai', themeId: 'ocean', toolStyle: { bg: '#123456' },
+    }))
+    const { wrapper, state } = await mountApp()
+    const shared = JSON.parse(window.localStorage.getItem('simplemind-simplechat:settings'))
+    expect(shared.apiBaseUrl).toBe('https://mapb.example/v1')
+    expect(shared.apiKey).toBe('sk-remembered')
+    expect(shared.themeId).toBe('ocean')
+    expect(shared.toolStyle).toEqual({ bg: '#123456' })
+    state.mapChatId = ''
+    expect(state.chatStorageKey).toBe('simplemind-chat-default')
+    state.mapChatId = 'integration'
+    expect(window.localStorage.getItem('simplemind-simplechat-settings-migrated')).toBe('1')
+    expect(window.localStorage.getItem('simplemind-chat-map-a:settings')).not.toContain('sk-remembered')
+    const savedNext = { ...shared, apiKey: 'sk-new-saved-after-migration' }
+    window.localStorage.setItem('simplemind-simplechat:settings', JSON.stringify(savedNext))
+    const storedKeys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i))
+    expect(storedKeys.filter((k) => k.endsWith(':settings') && window.localStorage.getItem(k).includes('sk-new-saved-after-migration'))).toEqual([
+      'simplemind-simplechat:settings',
+    ])
+    wrapper.unmount()
+
+    window.localStorage.removeItem('simplemind-simplechat:settings')
+    window.localStorage.setItem('simplemind-simplechat-settings-migrated', '1')
+    const second = await mountApp()
+    expect(window.localStorage.getItem('simplemind-simplechat:settings')).toBeNull()
+    second.wrapper.unmount()
+
+    window.localStorage.setItem('simplemind-simplechat-settings-migrated', '0')
+    window.localStorage.setItem('simplemind-simplechat:settings', JSON.stringify({ model: 'keep-me', apiBaseUrl: 'https://keep/v1', rememberKey: false }))
+    const third = await mountApp()
+    expect(JSON.parse(window.localStorage.getItem('simplemind-simplechat:settings')).model).toBe('keep-me')
+    third.wrapper.unmount()
+
+    window.localStorage.removeItem('simplemind-simplechat:settings')
+    window.localStorage.removeItem('simplemind-simplechat-settings-migrated')
+    window.localStorage.removeItem('simplemind-chat-map-a:settings')
+    window.localStorage.removeItem('simplemind-chat-map-b:settings')
+    window.localStorage.removeItem('simplechat:settings')
+  })
+
+  it('switches Nano vs cloud tool system prompt and composerHint by chat provider', async () => {
+    const { wrapper, state } = await mountApp()
+    state.chatProvider = 'chrome-ai'
+    expect(state.toolsAvailable).toBe(false)
+    expect(state.autoChatSystemPrompt).toContain('不支持调用脑图读取/修改工具')
+    expect(state.simpleChatLabels.composerHint).toContain('Gemini Nano')
+
+    state.onSimpleChatSettings({ provider: 'openai' })
+    expect(state.toolsAvailable).toBe(true)
+    expect(state.autoChatSystemPrompt).toContain('add_child_nodes')
+    expect(state.simpleChatLabels.composerHint).not.toContain('不支持自动改图')
+
+    simpleChatMockState.getElement.mockReturnValueOnce({ provider: 'chrome-ai' })
+    state.onSimpleChatSettings({})
+    expect(state.chatProvider).toBe('chrome-ai')
+    wrapper.unmount()
   })
 
   it('openBuiltinAiPrompt validates and opens editable prompt modal (secondary)', async () => {
@@ -1274,45 +1404,109 @@ describe('editor runtime performance and cleanup', () => {
     window.localStorage.removeItem('simplemind-ai-panel-open')
   })
 
-  it('coalesces panel drags and resizes the map after panel DOM updates', async () => {
+  it('coalesces rAF resizes after DOM updates, handles phases, skips zero size, and never dispatches window resize', async () => {
     const { wrapper, state, mm } = await mountApp()
+    await new Promise((r) => setTimeout(r, 60))
     vi.useFakeTimers()
+    const container = document.getElementById('mindMapContainer')
+    let rect = { width: 1200, height: 800 }
+    container.getBoundingClientRect = () => rect
     const globalResize = vi.fn()
     window.addEventListener('resize', globalResize)
+    const flushRaf = async () => {
+      await nextTick()
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(40)
+      await nextTick()
+    }
     try {
+      mm.resize.mockClear()
       const observed = []
       mm.resize.mockImplementation(() => {
         observed.push(wrapper.find('#mindMapContainer').classes().includes('with-ai-panel'))
       })
 
       await state.aiGenerate()
-      await nextTick()
-      expect(mm.resize).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(32)
+      await flushRaf()
       expect(mm.resize).toHaveBeenCalledTimes(1)
       expect(observed).toEqual([true])
 
       mm.resize.mockClear()
-      state.onChatPanelResize({ width: 420 })
-      state.onChatPanelResize({ detail: { width: 460 } })
-      state.onChatPanelResize({ width: 500 })
+      state.onChatPanelResize({ width: 420, phase: 'move' })
+      state.onChatPanelResize({ detail: { width: 460, phase: 'move' } })
+      state.onChatPanelResize({ width: 500, phase: 'end' })
       expect(state.aiPanelWidth).toBe(500)
       expect(document.documentElement.style.getPropertyValue('--ai-panel-width')).toBe('500px')
-      await vi.advanceTimersByTimeAsync(100)
-      expect(mm.resize).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(60)
+      await flushRaf()
       expect(mm.resize).toHaveBeenCalledTimes(1)
 
       mm.resize.mockClear()
+      state.onChatPanelResize({ width: 520, phase: 'move' })
+      state.onChatPanelResize({ width: 540, phase: 'move' })
+      await vi.advanceTimersByTimeAsync(20)
+      expect(mm.resize).toHaveBeenCalledTimes(1)
+
+      mm.resize.mockClear()
+      rect = { width: 0, height: 800 }
+      state.onChatPanelResize({ width: 560, phase: 'end' })
+      await flushRaf()
+      expect(mm.resize).not.toHaveBeenCalled()
+      rect = { width: 900, height: 700 }
+      window.dispatchEvent(new Event('resize'))
+      await vi.advanceTimersByTimeAsync(20)
+      expect(mm.resize).toHaveBeenCalledTimes(1)
+      expect(globalResize).toHaveBeenCalledTimes(1)
+
+      mm.resize.mockClear()
       observed.length = 0
-      state.aiPanelOpen = false
-      await nextTick()
-      await vi.advanceTimersByTimeAsync(32)
+      state.onAiPanelClose()
+      await flushRaf()
       expect(observed).toEqual([false])
-      expect(globalResize).not.toHaveBeenCalled()
+      expect(globalResize).toHaveBeenCalledTimes(1)
     } finally {
       window.removeEventListener('resize', globalResize)
+      vi.useRealTimers()
       wrapper.unmount()
+    }
+  })
+
+  it('observes container with ResizeObserver, window resize fallback, and cleans up on unmount', async () => {
+    const observers = []
+    class FakeResizeObserver {
+      constructor(cb) {
+        this.cb = cb
+        this.observe = vi.fn()
+        this.disconnect = vi.fn()
+        observers.push(this)
+      }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const { wrapper, state, mm } = await mountApp()
+    expect(observers).toHaveLength(1)
+    expect(observers[0].observe).toHaveBeenCalledWith(document.getElementById('mindMapContainer'))
+
+    const rectSpy = vi.spyOn(document.getElementById('mindMapContainer'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 900, height: 700 })
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    try {
+      await new Promise((r) => setTimeout(r, 50))
+      mm.resize.mockClear()
+      observers[0].cb([])
+      await new Promise((r) => setTimeout(r, 50))
+      expect(mm.resize).toHaveBeenCalledTimes(1)
+
+      wrapper.unmount()
+      expect(observers[0].disconnect).toHaveBeenCalledTimes(1)
+      expect(removeSpy.mock.calls.some(([type]) => type === 'resize')).toBe(true)
+      mm.resize.mockClear()
+      observers[0].cb([])
+      window.dispatchEvent(new Event('resize'))
+      await new Promise((r) => setTimeout(r, 60))
+      expect(mm.resize).not.toHaveBeenCalled()
+      expect(state.mindMapRef).toBeNull()
+    } finally {
+      removeSpy.mockRestore()
+      rectSpy.mockRestore()
     }
   })
 
@@ -1582,9 +1776,35 @@ describe('editor fallback and asynchronous edge cases', () => {
     const add = state.mindChatTools.find((tool) => tool.name === 'add_child_nodes')
     state.activeNodes = []
     state.currentNode = { data: { text: 'current' } }
-    expect(await get.handler()).toMatchObject({ ok: true, text: 'current' })
-    state.activeNodes = [{ data: { text: 'active' } }]
-    expect(await add.handler({ children: [{ text: 'child' }] })).toMatchObject({ ok: true, added: 1 })
+    await expect(get.handler()).rejects.toThrow('未选中节点')
+
+    const flatData = { text: 'active', uid: 'active-1' }
+    const childArr = []
+    const activeNode = {
+      mindMap: mm,
+      getData: () => ({ ...flatData }),
+      getPureData: () => ({ data: flatData, children: childArr }),
+      children: childArr,
+      active() { state.activeNodes = [activeNode] },
+    }
+    mm.renderer = { root: { children: [activeNode] } }
+    mm.execCommand.mockImplementation((cmd, _targets, items) => {
+      if (cmd === 'INSERT_MULTI_CHILD_NODE') {
+        for (const item of items) childArr.push(item)
+        state.activeNodes = []
+      }
+    })
+    state.activeNodes = [activeNode]
+    const added = await add.handler({ children: [{ text: 'child' }] })
+    expect(added).toEqual({ added: 1, texts: ['child'], parentUid: 'active-1', parentText: 'active' })
+    expect(state.selectedNodeForChat).toBe(state.activeNodes[0])
+    state.activeNodes = []
+    const rendererNode = { getData: () => ({ text: 'from-renderer', uid: 'r1' }) }
+    mm.renderer = { root: { children: [] }, activeNodeList: [rendererNode] }
+    expect(state.selectedNodeForChat).toBe(state.mindMapRef.renderer.activeNodeList[0])
+    state.mindMapRef.renderer = undefined
+    expect(state.selectedNodeForChat).toBeNull()
+    state.currentNode = null
 
     mm.getData.mockImplementationOnce(() => { throw new Error('no data') })
     state.refreshMapChatId()
@@ -1595,7 +1815,6 @@ describe('editor fallback and asynchronous edge cases', () => {
     await flushPromises()
     state.onAiPanelOpenUpdate(true)
     expect(state.aiPanelOpen).toBe(true)
-    state.aiPanelCloseArmed = true
     state.onAiPanelOpenUpdate(false)
     expect(state.aiPanelOpen).toBe(false)
     wrapper.unmount()
@@ -1604,12 +1823,20 @@ describe('editor fallback and asynchronous edge cases', () => {
   it('handles unavailable storage and resize errors without breaking navigation', async () => {
     const { wrapper, state, mm } = await mountApp()
     await state.ensureSimpleChatRuntime()
+    const rectSpy = vi.spyOn(document.getElementById('mindMapContainer'), 'getBoundingClientRect')
+      .mockReturnValue({ width: 900, height: 700 })
+    await new Promise((r) => setTimeout(r, 40))
     vi.useFakeTimers()
+    mm.resize.mockClear()
     mm.resize.mockImplementation(() => { throw new Error('resize failed') })
-    state.onChatPanelResize({})
-    expect(state.aiPanelWidth).toBe(400)
-    await vi.advanceTimersByTimeAsync(160)
-    expect(mm.resize).toHaveBeenCalledTimes(1)
+    try {
+      state.onChatPanelResize({})
+      expect(state.aiPanelWidth).toBe(400)
+      await vi.advanceTimersByTimeAsync(40)
+      expect(mm.resize).toHaveBeenCalledTimes(1)
+    } finally {
+      rectSpy.mockRestore()
+    }
 
     state.scheduleMindMapResize({ immediate: true })
     await nextTick()

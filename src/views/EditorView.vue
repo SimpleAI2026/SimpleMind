@@ -2,6 +2,7 @@
   <a-config-provider :theme="antThemeConfig">
     <div
       class="app-shell"
+      :class="{ 'ai-panel-open': aiPanelOpen }"
       :style="{ '--color-primary': settings.themeRootFillColor || '#00c0b8' }"
     >
     <div class="toolbar">
@@ -71,7 +72,8 @@
     </button>
 
     <aside
-        v-if="aiPanelOpen"
+        v-if="aiPanelMounted"
+        v-show="aiPanelOpen"
         class="ai-side-panel ai-side-panel--chat"
         aria-label="SimpleChat"
         :style="{ '--ai-panel-width': aiPanelWidthPx }"
@@ -79,18 +81,21 @@
         <div class="ai-side-panel-chat">
             <SimpleChatSidebar
                 ref="chatSidebarRef"
-                :key="chatStorageKey"
                 :open="aiPanelOpen"
                 layout="panel"
                 position="right"
                 :config="simpleChatConfig"
                 :tools="mindChatTools"
                 :storage-key="chatStorageKey"
+                :settings-storage-key="CHAT_SETTINGS_STORAGE_KEY"
+                :labels="simpleChatLabels"
+                :features="simpleChatFeatures"
                 :theme-style="simpleChatThemeStyle"
                 :theme-css="simpleChatThemeCss"
                 @close="onAiPanelClose"
                 @update:open="onAiPanelOpenUpdate"
                 @resize="onChatPanelResize"
+                @settings="onSimpleChatSettings"
             />
         </div>
     </aside>
@@ -392,13 +397,17 @@ import { showError, exportMindMap, importFileToMindMap, switchTextNoteMode, buil
 import { getThemeList, getThemeOptionColor } from '../themeList.js'
 import { useDocumentAppearance } from '../composables/useDocumentAppearance.js'
 import { NANO_MAX_COUNT } from '../ai/constants.js'
-import { createMindChatTools, buildAutoChatSystemPrompt } from '../ai/simpleChatTools.js'
+import { createMindChatTools, buildAutoChatSystemPrompt, buildSimpleChatLabels } from '../ai/simpleChatTools.js'
 import { loadSettings as loadSettingsFromStorage, saveSettings as saveSettingsToStorage, loadMindMapData, saveMindMapData, scheduleMindMapSave, flushMindMapSave, consumePendingEditorAction } from '../storage.js'
 import { layouts as layoutOptions, languageOptions, messages, fontFamilyOptions, iconList, loadExampleTemplate, thinkingModels } from '../const.js'
 import { parseFileAsPrompt } from '../parser.js'
 
 const DEFAULT_AI_PANEL_WIDTH = 400
-const AI_PANEL_RESIZE_DELAY_MS = 140
+const CHAT_SETTINGS_STORAGE_KEY = 'simplemind-simplechat'
+const CHAT_SHARED_SETTINGS_LS_KEY = `${CHAT_SETTINGS_STORAGE_KEY}:settings`
+const CHAT_SETTINGS_MIGRATED_KEY = 'simplemind-simplechat-settings-migrated'
+const LEGACY_DEFAULT_CHAT_BASE = 'https://api.siliconflow.cn/v1'
+const LEGACY_DEFAULT_CHAT_MODEL = 'zai-org/GLM-5.3-Flash' 
 let simpleChatRuntime = null
 let simpleChatPromise = null
 
@@ -541,23 +550,16 @@ const persistAiPanelOpen = (open) => {
 }
 
 const aiPanelOpen = ref(loadAiPanelOpen())
-/** Ignore spurious sc-close / open=false during first paint / remount. */
-const aiPanelCloseArmed = ref(false)
+const aiPanelMounted = ref(aiPanelOpen.value)
 const aiPanelWidth = ref(DEFAULT_AI_PANEL_WIDTH)
 const aiPanelWidthPx = computed(() => String(aiPanelWidth.value) + 'px')
 
 let isUnmounted = false
 let disposeEditor = null
-let resizeTimer = null
 let resizeFrame = null
-let resizeVersion = 0
+let resizeObserver = null
 
 const cancelMindMapResize = () => {
-    resizeVersion += 1
-    if (resizeTimer != null) {
-        clearTimeout(resizeTimer)
-        resizeTimer = null
-    }
     if (resizeFrame != null) {
         cancelAnimationFrame(resizeFrame)
         resizeFrame = null
@@ -566,29 +568,46 @@ const cancelMindMapResize = () => {
 
 const runMindMapResize = () => {
     if (isUnmounted) return
+    const mm = mindMapRef.value
+    const el = document.getElementById('mindMapContainer')
+    if (!mm || typeof mm.resize !== 'function' || !el) return
     try {
-        mindMapRef.value?.resize?.()
-    } catch {}
+        const rect = el.getBoundingClientRect()
+        if (!(rect.width > 0 && rect.height > 0)) return
+    } catch {
+        return
+    }
+    try {
+        mm.resize()
+    } catch (e) {
+        console.warn('脑图尺寸重算失败：', e)
+    }
 }
 
 const scheduleMindMapResize = ({ immediate = false } = {}) => {
     if (isUnmounted) return
-    cancelMindMapResize()
+    if (resizeFrame != null) {
+        cancelAnimationFrame(resizeFrame)
+        resizeFrame = null
+    }
     if (immediate) {
-        const version = resizeVersion
         nextTick(() => {
-            if (isUnmounted || version !== resizeVersion) return
+            if (isUnmounted || resizeFrame != null) return
             resizeFrame = requestAnimationFrame(() => {
                 resizeFrame = null
                 runMindMapResize()
             })
         })
     } else {
-        resizeTimer = setTimeout(() => {
-            resizeTimer = null
+        resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = null
             runMindMapResize()
-        }, AI_PANEL_RESIZE_DELAY_MS)
+        })
     }
+}
+
+const onWindowResize = () => {
+    scheduleMindMapResize()
 }
 
 const setAiPanelWidth = (width) => {
@@ -616,17 +635,11 @@ const syncSimpleChatWidth = async () => {
     }
 }
 
-const armAiPanelClose = async () => {
-    aiPanelCloseArmed.value = false
-    await nextTick()
-    // Second tick: custom element connectedCallback + Vue listeners settled
-    await nextTick()
-    aiPanelCloseArmed.value = true
-}
-
 const onAiPanelClose = () => {
-    if (!aiPanelCloseArmed.value) return
+    if (!aiPanelOpen.value) return
     aiPanelOpen.value = false
+    persistAiPanelOpen(false)
+    scheduleMindMapResize({ immediate: true })
 }
 
 const onAiPanelOpenUpdate = (v) => {
@@ -635,8 +648,9 @@ const onAiPanelOpenUpdate = (v) => {
 
 const onChatPanelResize = (payload) => {
     const w = payload?.width ?? payload?.detail?.width
+    const phase = payload?.phase ?? payload?.detail?.phase
     setAiPanelWidth(w)
-    scheduleMindMapResize()
+    scheduleMindMapResize({ immediate: phase === 'end' })
 }
 
 
@@ -647,8 +661,13 @@ const chatStorageKey = computed(() => `simplemind-chat-${mapChatId.value || 'def
 const selectedNodeForChat = computed(() => {
     const nodes = activeNodes.value || []
     if (nodes.length) return nodes[0]
-    return currentNode.value || null
+    const rendererList = mindMapRef.value?.renderer?.activeNodeList
+    if (Array.isArray(rendererList) && rendererList.length) return rendererList[0]
+    return null
 })
+
+const chatProvider = ref('chrome-ai')
+const toolsAvailable = computed(() => chatProvider.value !== 'chrome-ai')
 
 const autoChatSystemPrompt = computed(() => {
     const node = selectedNodeForChat.value
@@ -660,10 +679,25 @@ const autoChatSystemPrompt = computed(() => {
         thinkingModelDescription: tm?.description,
         selectedText: getNodeText(node),
         selectedHint: getNodeSystemPrompt(node),
+        toolsAvailable: toolsAvailable.value,
     })
 })
 
 const chatSidebarRef = ref(null)
+const simpleChatLabels = computed(() => buildSimpleChatLabels(t, toolsAvailable.value))
+const simpleChatFeatures = { githubLink: false }
+
+const syncChatProviderFromElement = () => {
+    const el = chatSidebarRef.value?.getElement?.()
+    if (el && typeof el.provider === 'string' && el.provider) {
+        chatProvider.value = el.provider
+    }
+}
+
+const onSimpleChatSettings = (detail) => {
+    if (detail?.provider) chatProvider.value = detail.provider
+    else syncChatProviderFromElement()
+}
 
 /** Chat ⚙ owns apiBaseUrl/apiKey/model (localStorage). Host only injects auto systemPrompt + temperature. */
 const simpleChatConfig = computed(() => ({
@@ -710,8 +744,8 @@ const mindChatTools = createMindChatTools({
     getActiveNodes: () => {
         const fromActive = activeNodes.value || []
         if (fromActive.length) return fromActive
-        if (currentNode.value) return [currentNode.value]
-        return []
+        const rendererList = mindMapRef.value?.renderer?.activeNodeList
+        return Array.isArray(rendererList) ? rendererList : []
     },
 })
 const refreshMapChatId = () => {
@@ -767,53 +801,93 @@ const ensureAiReady = async () => {
     return false
 }
 
-// —— One-time migrate legacy host chat API fields into SimpleChat localStorage ——
-const migrateHostChatSettingsOnce = (storageKey) => {
+// —— One-time migrate legacy settings into shared CHAT_SETTINGS_STORAGE_KEY namespace ——
+const scorePersistedChatSettings = (obj) =>
+    (obj.rememberKey && obj.apiKey ? 8 : 0) + (obj.apiKey ? 1 : 0) + (obj.apiBaseUrl ? 4 : 0) + (obj.model ? 2 : 0)
+
+const parsePersistedSettingsJson = (raw) => {
+    if (!raw) return null
     try {
-        const lsKey = `${storageKey || 'simplechat'}:settings`
-        if (localStorage.getItem(lsKey)) return
-        const base = String(settings.value.chatApiBaseUrl || '').trim().replace(/\/+$/, '')
-        const model = String(settings.value.chatModel || '').trim()
-        const apiKey = String(settings.value.chatApiKey || '').trim()
-        const rememberKey = !!settings.value.chatRememberKey
-        if (!base && !model && !apiKey) return
-        const payload = {
-            apiBaseUrl: base,
-            model,
-            rememberKey,
-            systemPrompt: '',
+        const parsed = JSON.parse(raw)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch {
+        return null
+    }
+}
+
+const toSharedSettingsPayload = (src) => {
+    const rememberKey = src.rememberKey === true
+    const payload = {
+        apiBaseUrl: String(src.apiBaseUrl || ''),
+        model: String(src.model || ''),
+        systemPrompt: String(src.systemPrompt || ''),
+        rememberKey,
+    }
+    if (src.provider) payload.provider = src.provider
+    if (src.themeId) payload.themeId = src.themeId
+    if (src.toolStyle && typeof src.toolStyle === 'object') payload.toolStyle = src.toolStyle
+    if (rememberKey && src.apiKey) payload.apiKey = String(src.apiKey)
+    return payload
+}
+
+const migrateSharedChatSettingsOnce = () => {
+    try {
+        const store = panelStorage()
+        if (!store || store.getItem(CHAT_SETTINGS_MIGRATED_KEY) === '1') return
+        if (!store.getItem(CHAT_SHARED_SETTINGS_LS_KEY)) {
+            let picked = parsePersistedSettingsJson(store.getItem('simplechat:settings'))
+            if (!picked) {
+                const candidates = []
+                for (let i = 0; i < store.length; i += 1) {
+                    const key = store.key(i)
+                    if (typeof key === 'string' && key.startsWith('simplemind-chat-') && key.endsWith(':settings')) {
+                        const parsed = parsePersistedSettingsJson(store.getItem(key))
+                        if (parsed) candidates.push(parsed)
+                    }
+                }
+                candidates.sort((a, b) => scorePersistedChatSettings(b) - scorePersistedChatSettings(a))
+                picked = candidates[0] || null
+            }
+            if (picked) {
+                store.setItem(CHAT_SHARED_SETTINGS_LS_KEY, JSON.stringify(toSharedSettingsPayload(picked)))
+            } else {
+                let legacy = settings.value
+                try { legacy = loadSettingsFromStorage(settings.value) || settings.value } catch {}
+                const base = String(legacy.chatApiBaseUrl || '').trim().replace(/\/+$/, '')
+                const model = String(legacy.chatModel || '').trim()
+                const apiKey = String(legacy.chatApiKey || '').trim()
+                const rememberKey = !!legacy.chatRememberKey
+                const isDefaultOnly = base === LEGACY_DEFAULT_CHAT_BASE && model === LEGACY_DEFAULT_CHAT_MODEL && !apiKey
+                if (!isDefaultOnly && (base || model || apiKey)) {
+                    store.setItem(CHAT_SHARED_SETTINGS_LS_KEY, JSON.stringify(toSharedSettingsPayload({
+                        apiBaseUrl: base,
+                        model,
+                        rememberKey,
+                        apiKey,
+                        systemPrompt: '',
+                    })))
+                }
+            }
         }
-        if (rememberKey && apiKey) payload.apiKey = apiKey
-        localStorage.setItem(lsKey, JSON.stringify(payload))
+        store.setItem(CHAT_SETTINGS_MIGRATED_KEY, '1')
     } catch (e) {
-        console.warn('migrateHostChatSettingsOnce failed:', e)
+        console.warn('migrateSharedChatSettingsOnce failed:', e)
     }
 }
 
-/** Clear Mind host settings slot (no longer inject Nano card; SimpleChat owns Chrome AI UI). */
-const clearChatHostSettingsSlot = async () => {
-    await nextTick()
-    let sidebar = chatSidebarRef.value
-    if (!sidebar) {
-        await nextTick()
-        sidebar = chatSidebarRef.value
-    }
+migrateSharedChatSettingsOnce()
+
+let hostSlotCleared = false
+watch(chatSidebarRef, (sidebar) => {
     if (!sidebar) return
-    migrateHostChatSettingsOnce(chatStorageKey.value)
-    const el = typeof sidebar.getElement === 'function' ? sidebar.getElement() : null
-    if (!el || typeof el.setHostSettingsSlot !== 'function') return
-    el.setHostSettingsSlot(null)
-}
-
-watch(
-    [aiPanelOpen, chatStorageKey],
-    async ([open]) => {
-        if (!open) return
-        await clearChatHostSettingsSlot()
-        await armAiPanelClose()
-    },
-    { flush: 'post' },
-)
+    if (!hostSlotCleared) {
+        hostSlotCleared = true
+        const el = typeof sidebar.getElement === 'function' ? sidebar.getElement() : null
+        el?.setHostSettingsSlot?.(null)
+    }
+    syncChatProviderFromElement()
+    if (aiPanelOpen.value) sidebar.focusComposer?.()
+}, { flush: 'post' })
 
 
 // -----------------------------------------------------------------------------
@@ -1255,14 +1329,25 @@ const buildCurrentAiPrompt = (libBuildPrompt) => {
 }
 
 const openAiPanel = async () => {
-    if (aiPanelOpen.value) return
+    if (aiPanelOpen.value) {
+        await nextTick()
+        chatSidebarRef.value?.focusComposer?.()
+        return true
+    }
     const ready = await syncSimpleChatWidth()
-    if (isUnmounted) return
+    if (isUnmounted) return false
     if (!ready) {
         showError(t('aiGenerateFailed').replace('{msg}', 'SimpleChat'))
-        return
+        return false
     }
+    migrateSharedChatSettingsOnce()
+    aiPanelMounted.value = true
     aiPanelOpen.value = true
+    await nextTick()
+    syncChatProviderFromElement()
+    chatSidebarRef.value?.focusComposer?.()
+    scheduleMindMapResize({ immediate: true })
+    return true
 }
 
 /** Toolbar「AI生成」: open / focus SimpleChat sidebar (primary UX). */
@@ -1387,26 +1472,21 @@ const confirmAiGenerate = async () => {
 // -----------------------------------------------------------------------------
 
 
-watch(aiPanelOpen, (open, previous) => {
+watch(aiPanelOpen, (open) => {
+    if (open) aiPanelMounted.value = true
     persistAiPanelOpen(open)
-    if (!open) {
-        aiPanelCloseArmed.value = false
-    } else if (!simpleChatRuntime && previous !== undefined) {
-        void syncSimpleChatWidth().then((ready) => {
-            if (ready) scheduleMindMapResize({ immediate: true })
-        })
-    }
-    if (previous !== undefined) scheduleMindMapResize({ immediate: true })
+    scheduleMindMapResize({ immediate: true })
 }, { immediate: true, flush: 'post' })
-
-watch(chatSidebarRef, (sidebar) => {
-    if (sidebar && aiPanelOpen.value) void clearChatHostSettingsSlot()
-}, { flush: 'post' })
 
 onUnmounted(() => {
     if (isUnmounted) return
     isUnmounted = true
     cancelMindMapResize()
+    if (resizeObserver) {
+        try { resizeObserver.disconnect() } catch {}
+        resizeObserver = null
+    }
+    window.removeEventListener('resize', onWindowResize)
     if (themeConfigTimer != null) {
         clearTimeout(themeConfigTimer)
         themeConfigTimer = null
@@ -1435,12 +1515,12 @@ onMounted(async () => {
             if (isUnmounted) return
             if (ready) {
                 scheduleMindMapResize({ immediate: true })
+                syncChatProviderFromElement()
             } else {
                 aiPanelOpen.value = false
+                aiPanelMounted.value = false
             }
         })
-        void clearChatHostSettingsSlot()
-        void armAiPanelClose()
     }
     const blankData = {
         data: { text: '主题' },
@@ -1500,6 +1580,16 @@ onMounted(async () => {
         iconList: iconList,
     });
     mindMapRef.value = mindMap
+
+    if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+            scheduleMindMapResize({ immediate: true })
+        })
+        const containerEl = document.getElementById('mindMapContainer')
+        if (containerEl) resizeObserver.observe(containerEl)
+    }
+    window.addEventListener('resize', onWindowResize)
+    scheduleMindMapResize({ immediate: true })
 
     // 初始化主题设置
     mindMap.setThemeConfig({

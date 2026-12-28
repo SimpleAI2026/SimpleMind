@@ -1,6 +1,7 @@
 /**
  * Local Vue 3 wrapper for vendored <simple-chat>.
  * Side-effect import registers the custom element from src/vendor/simplechat.
+ * Aligned with SimpleChat packages/vue/src/SimpleChatSidebar.ts embedding contract.
  */
 import {
   defineComponent,
@@ -12,6 +13,19 @@ import {
 } from 'vue'
 import '@/vendor/simplechat/simplechat.min.js'
 
+const CONFIG_SYNC_KEYS = [
+  'apiBaseUrl',
+  'apiKey',
+  'model',
+  'systemPrompt',
+  'provider',
+  'temperature',
+  'maxTokens',
+  'headers',
+  'maxMessages',
+  'maxToolRounds',
+]
+
 export const SimpleChatSidebar = defineComponent({
   name: 'SimpleChatSidebar',
   props: {
@@ -19,6 +33,7 @@ export const SimpleChatSidebar = defineComponent({
     config: { type: Object, default: () => ({}) },
     tools: { type: Array, default: () => [] },
     storageKey: { type: String, default: 'simplechat' },
+    settingsStorageKey: { type: String, default: '' },
     layout: { type: String, default: 'sidebar' },
     position: { type: String, default: 'right' },
     className: { type: String, default: '' },
@@ -26,11 +41,24 @@ export const SimpleChatSidebar = defineComponent({
     theme: { type: String, default: '' },
     themeCss: { type: String, default: '' },
     themeStyle: { type: Object, default: () => ({}) },
+    labels: { type: Object, default: () => ({}) },
+    features: { type: Object, default: () => ({}) },
+    onUploadFile: { type: Function, default: null },
   },
-  emits: ['update:open', 'close', 'resize'],
+  emits: [
+    'update:open',
+    'close',
+    'resize',
+    'settings',
+    'upload-error',
+    'stream-start',
+    'stream-end',
+    'error',
+    'thread-change',
+  ],
   setup(props, { emit, expose }) {
     const elRef = ref(null)
-    let syncedToolKey = ''
+    const cleanups = []
 
     function resolvedThemeId() {
       return (props.themeId || props.theme || '').trim()
@@ -40,84 +68,93 @@ export const SimpleChatSidebar = defineComponent({
       return elRef.value
     }
 
-    function toolsKey(tools) {
-      return (tools || []).map((t) => t.name).join('\0')
-    }
-
-    function syncTools(el, force = false) {
-      const key = toolsKey(props.tools)
-      if (!force && key === syncedToolKey) return
-      syncedToolKey = key
-      for (const t of props.tools || []) el.registerTool(t)
-    }
-
     function applyConfig() {
       const el = elRef.value
-      if (!el) return
+      if (!el || typeof el.setConfig !== 'function') return
       const cfg = props.config || {}
-      if (typeof el.setConfig === 'function') {
-        el.setConfig({
-          apiBaseUrl: cfg.apiBaseUrl ?? '',
-          apiKey: cfg.apiKey ?? '',
-          model: cfg.model ?? '',
-          systemPrompt: cfg.systemPrompt,
-          temperature: cfg.temperature,
-          maxTokens: cfg.maxTokens,
-          headers: cfg.headers,
-        })
+      const partial = {}
+      for (const key of CONFIG_SYNC_KEYS) {
+        const v = cfg[key]
+        if (v !== undefined) partial[key] = v
       }
-      if (cfg.apiKey) el.apiKey = cfg.apiKey
-      if (cfg.systemPrompt != null) el.systemPrompt = cfg.systemPrompt
-
+      el.setConfig(partial)
     }
 
-    function applyTheme() {
+    function applyThemeId() {
       const el = elRef.value
       if (!el) return
       const tid = resolvedThemeId()
-      if (tid && typeof el.setTheme === 'function') {
+      if (typeof el.setTheme === 'function') {
         el.setTheme(tid, { persist: false })
       } else if (tid) {
         el.setAttribute('theme-id', tid)
       }
+    }
 
-      if (typeof el.applyThemeCss === 'function') {
-        el.applyThemeCss(props.themeCss || '')
+    function applyThemeCss() {
+      const el = elRef.value
+      if (!el || typeof el.applyThemeCss !== 'function') return
+      el.applyThemeCss(props.themeCss || '')
+    }
+
+    function applyTools() {
+      const el = elRef.value
+      if (!el) return
+      if (typeof el.setTools === 'function') {
+        el.setTools(props.tools || [])
+      } else if (typeof el.registerTool === 'function') {
+        for (const t of props.tools || []) el.registerTool(t)
       }
     }
 
-    function applyConfigAndTheme() {
-      applyConfig()
-      applyTheme()
-    }
-
-    function applyAll(forceTools = false) {
-      const el = elRef.value
-      if (!el) return
-      applyConfigAndTheme()
-      syncTools(el, forceTools)
-      el.open = props.open
-    }
-
-    function onClose() {
-      emit('update:open', false)
-      emit('close')
-    }
-
-    function onResize(e) {
-      const detail = e?.detail
-      const width = Number(detail?.width)
-      if (Number.isFinite(width)) emit('resize', { width })
+    function listen(el, type, handler) {
+      el.addEventListener(type, handler)
+      cleanups.push(() => el.removeEventListener(type, handler))
     }
 
     onMounted(() => {
-      applyAll(true)
-      // sc-close is handled via vnode onScClose only (avoid double emit → open flicker)
-      elRef.value?.addEventListener('sc-resize', onResize)
+      const el = elRef.value
+      if (!el) return
+
+      applyConfig()
+      applyThemeId()
+      applyThemeCss()
+      applyTools()
+      if (typeof el.setLabels === 'function') el.setLabels(props.labels || {}, { replace: true })
+      el.features = props.features || {}
+      if (typeof el.setUploadHandler === 'function') el.setUploadHandler(props.onUploadFile ?? null)
+      el.open = props.open
+
+      listen(el, 'sc-close', () => {
+        emit('update:open', false)
+        emit('close')
+      })
+      listen(el, 'sc-resize', (e) => {
+        const detail = e?.detail
+        const width = Number(detail?.width)
+        if (Number.isFinite(width)) {
+          emit('resize', {
+            width,
+            ...(detail.phase ? { phase: detail.phase } : {}),
+          })
+        }
+      })
+      listen(el, 'sc-settings', (e) => emit('settings', e.detail))
+      listen(el, 'sc-upload-error', (e) => emit('upload-error', e.detail))
+      listen(el, 'sc-stream-start', (e) => emit('stream-start', e.detail))
+      listen(el, 'sc-stream-end', (e) => emit('stream-end', e.detail))
+      listen(el, 'sc-error', (e) => emit('error', e.detail))
+      listen(el, 'sc-thread-change', (e) => emit('thread-change', e.detail))
     })
 
     onBeforeUnmount(() => {
-      elRef.value?.removeEventListener('sc-resize', onResize)
+      for (const fn of cleanups.splice(0)) {
+        try {
+          fn()
+        } catch {
+          // ignore listener cleanup failures
+        }
+      }
     })
 
     watch(
@@ -126,21 +163,25 @@ export const SimpleChatSidebar = defineComponent({
         props.config?.apiKey,
         props.config?.model,
         props.config?.systemPrompt,
+        props.config?.provider,
         props.config?.temperature,
         props.config?.maxTokens,
         props.config?.headers,
+        props.config?.maxMessages,
+        props.config?.maxToolRounds,
       ],
       () => applyConfig(),
+      { deep: true },
     )
 
     watch(
-      () => [props.themeId, props.theme, props.themeCss],
-      () => applyTheme(),
+      () => [props.themeId, props.theme],
+      () => applyThemeId(),
     )
 
     watch(
-      () => props.open,
-      () => applyConfig(),
+      () => props.themeCss,
+      () => applyThemeCss(),
     )
 
     watch(
@@ -151,9 +192,35 @@ export const SimpleChatSidebar = defineComponent({
     )
 
     watch(
-      () => (props.tools || []).map((t) => t.name).join('\0'),
+      () => props.tools,
       () => {
-        if (elRef.value) syncTools(elRef.value, true)
+        applyTools()
+      },
+      { deep: true },
+    )
+
+    watch(
+      () => props.labels,
+      (v) => {
+        if (elRef.value && typeof elRef.value.setLabels === 'function') {
+          elRef.value.setLabels(v || {}, { replace: true })
+        }
+      },
+      { deep: true },
+    )
+
+    watch(
+      () => props.features,
+      (v) => {
+        if (elRef.value) elRef.value.features = v || {}
+      },
+      { deep: true },
+    )
+
+    watch(
+      () => props.onUploadFile,
+      (fn) => {
+        elRef.value?.setUploadHandler?.(fn ?? null)
       },
     )
 
@@ -164,8 +231,18 @@ export const SimpleChatSidebar = defineComponent({
       getUiStyle: () => elRef.value?.getUiStyle?.(),
       getToolStyle: () => elRef.value?.getToolStyle?.(),
       setHostSettingsSlot: (el) => elRef.value?.setHostSettingsSlot?.(el),
+      setUploadHandler: (handler) => elRef.value?.setUploadHandler?.(handler),
       getWidth: () => elRef.value?.getWidth?.(),
       setWidth: (width, opts) => elRef.value?.setWidth?.(width, opts),
+      focusComposer: () => elRef.value?.focusComposer?.(),
+      sendMessage: (text, opts) =>
+        elRef.value
+          ? elRef.value.sendMessage(text, opts)
+          : Promise.resolve({ ok: false, reason: 'busy', message: '组件尚未挂载' }),
+      stop: () => elRef.value?.stop?.(),
+      newThread: () => elRef.value?.newThread?.(),
+      selectThread: (id) => elRef.value?.selectThread?.(id),
+      setTools: (tools) => elRef.value?.setTools?.(tools),
     })
 
     return () =>
@@ -177,10 +254,7 @@ export const SimpleChatSidebar = defineComponent({
         layout: props.layout,
         position: props.position,
         'storage-key': props.storageKey,
-        'api-base-url': props.config?.apiBaseUrl ?? '',
-        model: props.config?.model ?? '',
-        'theme-id': resolvedThemeId() || undefined,
-        onScClose: onClose,
+        'settings-storage-key': props.settingsStorageKey || undefined,
       })
   },
 })

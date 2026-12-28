@@ -99,5 +99,16 @@
   "simpleChatWarn": "Cloud API keys are for personal/intranet use only; use a same-origin proxy in production. Chat ⚙ settings persist to localStorage (XSS risk).",
   "simpleChatAutoPromptHint": "System prompt is auto-injected from the knowledge base (Settings → System prompt), selected node, thinking model, and tool instructions.",
   "simpleChatCloudHint": "Configure cloud Base URL / API Key / Model in Chat ⚙.",
-  "builtinAIInChatHint": "Built-in AI (Chrome Nano): pick the Chrome built-in AI provider in Chat ⚙ for status and download."
+  "builtinAIInChatHint": "Built-in AI (Chrome Nano): pick the Chrome built-in AI provider in Chat ⚙ for status and download.",
+  "simpleChatNewChat": "New chat",
+  "simpleChatThreads": "Chats",
+  "simpleChatSettings": "Settings",
+  "simpleChatClose": "Close",
+  "simpleChatPlaceholder": "Type a message…",
+  "simpleChatComposerHint": "Enter to send · Shift+Enter for new line",
+  "simpleChatNanoToolHint": "Built-in Gemini Nano cannot run map-editing tools and only gives text suggestions. Switch to an OpenAI-compatible provider in ⚙ to enable automatic map edits.",
+  "simpleChatSend": "Send",
+  "simpleChatStop": "Stop",
+  "simpleChatEmptyTitle": "Start a conversation",
+  "simpleChatEmptySubtitle": "Ask a question or add an image to get started"
 }

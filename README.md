@@ -43,7 +43,7 @@
 
 ### AI 生成（内置 AI + SimpleChat）
 
-- **浏览器内置 AI（工具栏「AI生成」）**：Chrome Prompt API（`LanguageModel` / 端侧 Gemini Nano）。该路径**不需要 API Key**。需要 **Chrome 138+**。不可用时提示升级 / 下载模型或缩小规模；**不会**把「AI生成」回退成云端接口。
+- **工具栏「AI生成」**：主路径是打开右侧 SimpleChat 面板（已打开时聚焦输入框并关闭其内部设置抽屉）。**内置 AI（Gemini Nano）** 在 SimpleChat ⚙ 中选择 `chrome-ai` provider（端侧对话，**不需要 API Key**；不支持改图工具，仅给文字建议）；另有 `BuiltinPromptAI` 本地生成子节点次要通道（同样**只走** Chrome Prompt API、不回退云端）。需 Chrome 138+（网页端约 148+，视 Prompt API 开放版本）。
 - **SimpleChat 右侧聊天面板**：多轮云端聊天（OpenAI 兼容）+ 工具调用。`apiBaseUrl` / `apiKey` / `model` 在面板右上角 **⚙** 配置并写入 localStorage；与内置 AI 通道分离。
 - **思考模版**：任意、读书笔记、课程学习、第一性原理、费曼学习法、贝叶斯思维、批判性思维、代码生成。模版从 Home 卡片进入时带入；聊天系统提示会自动注入知识库 + 选中节点 + 思考模型。
 - **智能生成（内置）**：选中节点后点「AI生成」，根据节点文本、当前模版和知识库插入子节点。端侧默认偏小规模（建议节点数 1–4，默认 1 层，必要时自动缩小）。
@@ -56,7 +56,7 @@
 - **产物**：兄弟仓库 [SimpleChat](https://github.com/SimpleAI2026/SimpleChat) 执行 `yarn build:min`，生成并拷贝到本仓库 `src/vendor/simplechat/simplechat.min.js`（样式在 Shadow DOM 内，无需另拷 CSS）。
 - **本地封装**：`src/components/SimpleChatSidebar.js` 包一层 `<simple-chat layout="panel">`；**无** Yarn portal / npm `@simplechat/*`。
 - **可拖宽度**：面板左缘 resize（约 320–720px），与 `--sc-width`、`localStorage` `simplechat:sidebar-width`、宿主 `--ai-panel-width` 同步。
-- **⚙ 设置**：Base URL / Key / Model / Provider（含 Chrome 内置 AI）/ 主题 / 工具样式。Built-in AI 由 SimpleChat 自带面板提供（Mind 不再 `setHostSettingsSlot` 注入）。右侧 AI 面板默认收起，开合写入 `localStorage`（`simplemind-ai-panel-open`；无记录则默认关）。API Key 若以 `my-` 开头，SimpleChat 会去掉前缀后做 Base64 解码再作为 Bearer。
+- **⚙ 设置**：Base URL / Key / Model / Provider（含 Chrome 内置 AI）/ 主题 / 工具样式。Built-in AI 由 SimpleChat 自带面板提供（Mind 不再 `setHostSettingsSlot` 注入）。设置保存在共享键 `simplemind-simplechat:settings`（`settings-storage-key="simplemind-simplechat"`），切换导图或面板时配置与 Key 不丢；聊天历史按导图 `storage-key`（`simplemind-chat-<uid>`）隔离。右侧 AI 面板默认收起，开合写入 `localStorage`（`simplemind-ai-panel-open`；无记录则默认关）；关闭仅隐藏外层不卸载组件，流式回复与草稿不中断。API Key 若以 `my-` 开头，SimpleChat 会去掉前缀后做 Base64 解码再作为 Bearer。
 - **历史**：`storageKey` 绑定当前导图 root `uid`（`simplemind-chat-<uid>`）。
 - **更新 vendor**：`cd ../SimpleChat && yarn build:min`（默认自动拷贝；或 `yarn build:min --no-copy` 后手动 `cp`）。
 
@@ -112,7 +112,9 @@ yarn preview
 3. 「加载已解压的扩展程序」→ 选择项目下的 `dist-extension/`
 4. 点击工具栏图标 → 在 **Chrome 主窗口新标签页** 打开 SimpleMind（全页 Home / Editor）；编辑器 **右侧为 SimpleChat 面板**（云端聊天 ⚙；内置 AI 状态也可在 ⚙ 中查看）
 
-要求：**Chrome 138+**，设备支持 Built-in AI / Prompt API。首次使用可能需下载端侧模型。
+要求：**Chrome 138+**（使用网页 Prompt API 建议更新的版本）。首次使用内置模型可能需下载端侧模型。
+
+权限说明：`permissions` 只有 `storage`；`host_permissions`（`https://*/*`、`http://localhost/*`、`http://127.0.0.1/*`）仅用于扩展页面内 SimpleChat 向你配置的 OpenAI 兼容服务发起跨域请求（Chrome 更新时会提示网站数据访问权限），内置 Gemini Nano（Prompt API）不依赖这些权限。
 
 ## 本地 Web 运行
 
@@ -126,7 +128,7 @@ yarn preview
 2. 点「创建」新建导图，或点一张模板卡片加载示例并进入编辑器。
 3. 在右侧 **SimpleChat** 面板点 **⚙**：配置云端 Base URL / API Key / Model（可选）；也可查看内置 AI 状态（必要时下载 / 重新检测）。
 4. 选中中心节点或任一节点，把节点文本改成要展开的主题；可选：在「知识库」粘贴或上传资料。
-5. **云端聊天**：在 SimpleChat 中对话，模型可通过工具读写选中节点。**本地生成**：点工具栏「AI生成」，确认提示词后子节点插入到当前选中节点下。换其它思考模版请返回主页重新选择。
+5. **云端聊天**：在 SimpleChat 中对话，OpenAI 兼容通道下模型可通过工具读取选中节点并在选中节点下添加子节点。**内置 AI**：在 ⚙ 选 Chrome 内置 AI 进行端侧对话（无改图工具），或用 `BuiltinPromptAI` 次要入口本地生成子节点。换其它思考模版请返回主页重新选择。
 
 ## 开发说明
 

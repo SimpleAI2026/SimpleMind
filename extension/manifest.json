@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SimpleMind",
   "version": "0.1.0",
-  "description": "Local mind maps powered by Chrome Built-in AI (Gemini Nano). No API keys.",
+  "description": "Local mind maps with Chrome Built-in AI (Gemini Nano) and SimpleChat (OpenAI-compatible or Chrome AI).",
   "action": {
     "default_title": "SimpleMind",
     "default_icon": {
@@ -21,5 +21,12 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["storage"]
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ]
 }
