@@ -253,7 +253,29 @@ const mountApp = async (path = '/map') => {
   }
 }
 
+const CHAT_AI_LS_KEY = 'simplemind-simplechat:ai-settings'
+const CHAT_APPEARANCE_LS_KEY = 'simplemind-simplechat:settings'
+const CHAT_AI_MIGRATED_FLAG = 'simplemind-simplechat-ai-settings-migrated'
+const LEGACY_CHAT_MIGRATED_FLAG = 'simplemind-simplechat-settings-migrated'
+const GLOBAL_AI_LS_KEY = 'simplechat:global-ai-settings'
+
+function clearChatMigrationStorage() {
+  for (const key of [
+    CHAT_AI_LS_KEY,
+    CHAT_APPEARANCE_LS_KEY,
+    CHAT_AI_MIGRATED_FLAG,
+    LEGACY_CHAT_MIGRATED_FLAG,
+    'simplechat:settings',
+    GLOBAL_AI_LS_KEY,
+    'simplemind-chat-map-a:settings',
+    'simplemind-chat-map-b:settings',
+  ]) {
+    window.localStorage.removeItem(key)
+  }
+}
+
 beforeEach(() => {
+  clearChatMigrationStorage()
   mindMapState.instances.length = 0
   mindMapState.handlers = {}
   mindMapState.throwOnView = false
@@ -309,8 +331,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  window.localStorage.removeItem('simplemind-simplechat:settings')
-  window.localStorage.removeItem('simplemind-simplechat-settings-migrated')
+  clearChatMigrationStorage()
   document.documentElement.style.removeProperty('--ai-panel-width')
   document.body.innerHTML = ''
 })
@@ -925,50 +946,128 @@ describe('aiGenerate', () => {
     wrapper.unmount()
   })
 
-  it('runs idempotent shared chat settings migration without copying keys into per-map settings', async () => {
+  it('migrates best per-map settings into shared :ai-settings and appearance into :settings without rewriting sources', async () => {
     window.localStorage.setItem('simplechat:settings', '123')
     window.localStorage.setItem('simplemind-chat-map-a:settings', JSON.stringify({
       apiBaseUrl: 'https://mapa.example/v1', model: 'm-a', rememberKey: false, apiKey: 'sk-must-not-persist', provider: 'openai',
     }))
-    window.localStorage.setItem('simplemind-chat-map-b:settings', JSON.stringify({
+    const sourceB = JSON.stringify({
       apiBaseUrl: 'https://mapb.example/v1', model: 'm-b', apiKey: 'sk-remembered', rememberKey: true, provider: 'openai', themeId: 'ocean', toolStyle: { bg: '#123456' },
-    }))
+    })
+    window.localStorage.setItem('simplemind-chat-map-b:settings', sourceB)
+
     const { wrapper, state } = await mountApp()
-    const shared = JSON.parse(window.localStorage.getItem('simplemind-simplechat:settings'))
-    expect(shared.apiBaseUrl).toBe('https://mapb.example/v1')
-    expect(shared.apiKey).toBe('sk-remembered')
-    expect(shared.themeId).toBe('ocean')
-    expect(shared.toolStyle).toEqual({ bg: '#123456' })
+    expect(JSON.parse(window.localStorage.getItem(CHAT_AI_LS_KEY))).toEqual({
+      apiBaseUrl: 'https://mapb.example/v1',
+      model: 'm-b',
+      provider: 'openai',
+      rememberKey: true,
+      apiKey: 'sk-remembered',
+    })
+    expect(JSON.parse(window.localStorage.getItem(CHAT_APPEARANCE_LS_KEY))).toEqual({
+      themeId: 'ocean',
+      toolStyle: { bg: '#123456' },
+    })
+    expect(window.localStorage.getItem('simplemind-chat-map-b:settings')).toBe(sourceB)
     state.mapChatId = ''
     expect(state.chatStorageKey).toBe('simplemind-chat-default')
     state.mapChatId = 'integration'
-    expect(window.localStorage.getItem('simplemind-simplechat-settings-migrated')).toBe('1')
-    expect(window.localStorage.getItem('simplemind-chat-map-a:settings')).not.toContain('sk-remembered')
-    const savedNext = { ...shared, apiKey: 'sk-new-saved-after-migration' }
-    window.localStorage.setItem('simplemind-simplechat:settings', JSON.stringify(savedNext))
+    expect(window.localStorage.getItem(CHAT_AI_MIGRATED_FLAG)).toBe('1')
+    expect(window.localStorage.getItem(GLOBAL_AI_LS_KEY)).toBeNull()
+
+    const savedNext = { model: 'm-b', rememberKey: true, apiKey: 'sk-new-saved-after-migration' }
+    window.localStorage.setItem(CHAT_AI_LS_KEY, JSON.stringify(savedNext))
     const storedKeys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i))
-    expect(storedKeys.filter((k) => k.endsWith(':settings') && window.localStorage.getItem(k).includes('sk-new-saved-after-migration'))).toEqual([
-      'simplemind-simplechat:settings',
+    expect(storedKeys.filter((k) => window.localStorage.getItem(k).includes('sk-new-saved-after-migration'))).toEqual([
+      CHAT_AI_LS_KEY,
     ])
     wrapper.unmount()
+  })
 
-    window.localStorage.removeItem('simplemind-simplechat:settings')
-    window.localStorage.setItem('simplemind-simplechat-settings-migrated', '1')
+  it('prefers simplechat:settings when shared :settings has only appearance and fills only missing appearance keys', async () => {
+    const appearanceOnly = JSON.stringify({ themeId: 'ocean' })
+    window.localStorage.setItem(CHAT_APPEARANCE_LS_KEY, appearanceOnly)
+    window.localStorage.setItem('simplechat:settings', JSON.stringify({
+      apiBaseUrl: 'https://default.example/v1', model: 'def-m', rememberKey: true, apiKey: 'sk-def', provider: 'chrome-ai', themeId: 'bw', toolStyle: { bg: '#111111' },
+    }))
+    window.localStorage.setItem('simplemind-chat-map-a:settings', JSON.stringify({
+      apiBaseUrl: 'https://mapa.example/v1', model: 'map-a-m', apiKey: 'sk-map-a', rememberKey: true,
+    }))
+
+    const { wrapper } = await mountApp()
+    expect(JSON.parse(window.localStorage.getItem(CHAT_AI_LS_KEY))).toEqual({
+      apiBaseUrl: 'https://default.example/v1',
+      model: 'def-m',
+      provider: 'chrome-ai',
+      rememberKey: true,
+      apiKey: 'sk-def',
+    })
+    expect(JSON.parse(window.localStorage.getItem(CHAT_APPEARANCE_LS_KEY))).toEqual({
+      themeId: 'ocean',
+      toolStyle: { bg: '#111111' },
+    })
+    expect(localStorage.getItem('simplemind-chat-map-a:settings')).toContain('sk-map-a')
+    wrapper.unmount()
+  })
+
+  it('migrates old shared :settings even when legacy migration flag is already 1 and drops rememberKey=false apiKey', async () => {
+    window.localStorage.setItem(LEGACY_CHAT_MIGRATED_FLAG, '1')
+    const oldSharedRaw = JSON.stringify({
+      apiBaseUrl: 'https://old-shared.example/v1', model: 'old-m', apiKey: 'sk-unremembered-should-drop', rememberKey: false, provider: 'openai', themeId: 'forest', toolStyle: { fontSize: '13px' },
+    })
+    window.localStorage.setItem(CHAT_APPEARANCE_LS_KEY, oldSharedRaw)
+
+    const { wrapper } = await mountApp()
+    const ai = JSON.parse(window.localStorage.getItem(CHAT_AI_LS_KEY))
+    expect(ai).toEqual({
+      apiBaseUrl: 'https://old-shared.example/v1',
+      model: 'old-m',
+      provider: 'openai',
+      rememberKey: false,
+    })
+    expect(window.localStorage.getItem(CHAT_AI_LS_KEY)).not.toContain('sk-unremembered-should-drop')
+    expect(window.localStorage.getItem(CHAT_APPEARANCE_LS_KEY)).toBe(oldSharedRaw)
+    expect(window.localStorage.getItem(CHAT_AI_MIGRATED_FLAG)).toBe('1')
+    expect(window.localStorage.getItem(LEGACY_CHAT_MIGRATED_FLAG)).toBe('1')
+    wrapper.unmount()
+  })
+
+  it('never overwrites existing :ai-settings and writes {} placeholder after migration when target is cleared', async () => {
+    const keepRaw = JSON.stringify({ model: 'keep-me', apiBaseUrl: 'https://keep/v1', rememberKey: false })
+    window.localStorage.setItem(CHAT_AI_LS_KEY, keepRaw)
+    window.localStorage.setItem(CHAT_APPEARANCE_LS_KEY, JSON.stringify({
+      model: 'old-should-not-win', apiKey: 'sk-old', rememberKey: true, apiBaseUrl: 'https://old/v1',
+    }))
+    window.localStorage.setItem(CHAT_AI_MIGRATED_FLAG, '0')
+    const first = await mountApp()
+    expect(window.localStorage.getItem(CHAT_AI_LS_KEY)).toBe(keepRaw)
+    expect(window.localStorage.getItem(CHAT_AI_MIGRATED_FLAG)).toBe('1')
+    first.wrapper.unmount()
+
+    window.localStorage.removeItem(CHAT_AI_LS_KEY)
     const second = await mountApp()
-    expect(window.localStorage.getItem('simplemind-simplechat:settings')).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem(CHAT_AI_LS_KEY))).toEqual({})
+    expect(window.localStorage.getItem(CHAT_AI_LS_KEY)).not.toContain('sk-old')
     second.wrapper.unmount()
+  })
 
-    window.localStorage.setItem('simplemind-simplechat-settings-migrated', '0')
-    window.localStorage.setItem('simplemind-simplechat:settings', JSON.stringify({ model: 'keep-me', apiBaseUrl: 'https://keep/v1', rememberKey: false }))
-    const third = await mountApp()
-    expect(JSON.parse(window.localStorage.getItem('simplemind-simplechat:settings')).model).toBe('keep-me')
-    third.wrapper.unmount()
-
-    window.localStorage.removeItem('simplemind-simplechat:settings')
-    window.localStorage.removeItem('simplemind-simplechat-settings-migrated')
-    window.localStorage.removeItem('simplemind-chat-map-a:settings')
-    window.localStorage.removeItem('simplemind-chat-map-b:settings')
-    window.localStorage.removeItem('simplechat:settings')
+  it('falls back to non-default legacy host chat settings once without persisting unremembered key', async () => {
+    storageMocks.loadSettingsFromStorage.mockImplementation((defaults) => ({
+      ...defaults,
+      chatApiBaseUrl: 'https://legacy-host.example/v1/',
+      chatModel: 'legacy-model',
+      chatApiKey: 'sk-legacy-unremembered',
+      chatRememberKey: false,
+    }))
+    const { wrapper } = await mountApp()
+    expect(JSON.parse(window.localStorage.getItem(CHAT_AI_LS_KEY))).toEqual({
+      apiBaseUrl: 'https://legacy-host.example/v1',
+      model: 'legacy-model',
+      rememberKey: false,
+    })
+    expect(window.localStorage.getItem(CHAT_APPEARANCE_LS_KEY)).toBeNull()
+    expect(window.localStorage.getItem(CHAT_AI_MIGRATED_FLAG)).toBe('1')
+    wrapper.unmount()
   })
 
   it('switches Nano vs cloud tool system prompt and composerHint by chat provider', async () => {

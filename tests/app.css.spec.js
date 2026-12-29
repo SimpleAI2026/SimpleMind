@@ -274,11 +274,19 @@ describe('editor chrome polish', () => {
     expect(css).not.toContain('@media (max-width: 720px)')
     expect(declarations('#mindMapContainer')).toContain('width: 100%')
     expect(declarations('#mindMapContainer')).toContain('height: 100vh')
-    const docked = css.match(/@media \(min-width: 960px\) \{([\s\S]*?)\n\}/)?.[1] || ''
+    const docked = mediaBlock(css, '@media (min-width: 960px)')
     expect(docked).toContain('--ai-panel-effective-width: min(var(--ai-panel-width, 400px), calc(100vw - 360px))')
     expect(docked).toContain('.app-shell.ai-panel-open #mindMapContainer.with-ai-panel')
     expect(docked).toContain('width: calc(100% - var(--ai-panel-effective-width))')
     expect(docked).toContain('left: calc((100vw - var(--ai-panel-effective-width)) / 2)')
+    const toolbarDocked = docked.match(/\.app-shell\.ai-panel-open \.toolbar\s*\{([^}]+)\}/)?.[1] || ''
+    const innerDocked = docked.match(/\.app-shell\.ai-panel-open \.toolbar-inner\s*\{([^}]+)\}/)?.[1] || ''
+    expect(toolbarDocked).toContain('width: max-content')
+    expect(toolbarDocked).toContain('max-width: calc(100vw - var(--ai-panel-effective-width) - var(--space-4) * 2)')
+    expect(toolbarDocked).not.toMatch(/(?:^|\s)width:\s*calc\(/)
+    expect(innerDocked).toContain('width: max-content')
+    expect(innerDocked).toContain('max-width: 100%')
+    expect(innerDocked).toContain('overflow-x: auto')
     expect(panel).toContain('border-left: 1px solid var(--chrome-border)')
     expect(panel).toContain('box-shadow: var(--shadow-panel)')
     expect(declarations('.ai-side-panel-loading')).toContain('background: var(--chrome-bg-solid)')

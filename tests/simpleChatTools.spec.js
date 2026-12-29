@@ -288,6 +288,7 @@ describe('buildAutoChatSystemPrompt and buildSimpleChatLabels', () => {
     const zhLabels = buildSimpleChatLabels((k) => zhCN[k] ?? k, true)
     expect(zhLabels.placeholder).toBe('输入消息…')
     expect(zhLabels.composerHint).toContain('Enter 发送')
+    expect(zhLabels.stopping).toBe('停止中…')
 
     const zhNano = buildSimpleChatLabels((k) => zhCN[k] ?? k, false)
     expect(zhNano.composerHint).toContain('Gemini Nano')
@@ -296,6 +297,7 @@ describe('buildAutoChatSystemPrompt and buildSimpleChatLabels', () => {
     const enLabels = buildSimpleChatLabels((k) => enUS[k] ?? k, false)
     expect(enLabels.placeholder).toBe('Type a message…')
     expect(enLabels.send).toBe('Send')
+    expect(enLabels.stopping).toBe('Stopping…')
     expect(enLabels.composerHint).toContain('OpenAI-compatible')
 
     expect(Object.keys(zhCN).sort()).toEqual(Object.keys(enUS).sort())

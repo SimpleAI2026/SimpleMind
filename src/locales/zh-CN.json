@@ -109,6 +109,7 @@
   "simpleChatNanoToolHint": "当前为内置 Gemini Nano：不支持自动改图工具，仅提供文字建议；如需自动写入脑图请在 ⚙ 切换 OpenAI 兼容通道。",
   "simpleChatSend": "发送",
   "simpleChatStop": "停止",
+  "simpleChatStopping": "停止中…",
   "simpleChatEmptyTitle": "开始对话",
   "simpleChatEmptySubtitle": "输入问题，或添加图片开始交流"
 }

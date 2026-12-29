@@ -818,10 +818,12 @@ textarea {
   }
   .app-shell.ai-panel-open .toolbar {
     left: calc((100vw - var(--ai-panel-effective-width)) / 2);
-    width: calc(100vw - var(--ai-panel-effective-width) - var(--space-4) * 2);
+    width: max-content;
+    max-width: calc(100vw - var(--ai-panel-effective-width) - var(--space-4) * 2);
+    box-sizing: border-box;
   }
   .app-shell.ai-panel-open .toolbar-inner {
-    width: 100%;
+    width: max-content;
     max-width: 100%;
     box-sizing: border-box;
     overflow-x: auto;

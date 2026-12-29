@@ -277,6 +277,7 @@ export function buildSimpleChatLabels(t, toolsAvailable = true) {
     composerHint: toolsAvailable ? translate('simpleChatComposerHint') : translate('simpleChatNanoToolHint'),
     send: translate('simpleChatSend'),
     stop: translate('simpleChatStop'),
+    stopping: translate('simpleChatStopping'),
     emptyTitle: translate('simpleChatEmptyTitle'),
     emptySubtitle: translate('simpleChatEmptySubtitle'),
   }

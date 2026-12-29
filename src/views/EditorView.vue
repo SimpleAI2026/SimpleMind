@@ -404,8 +404,9 @@ import { parseFileAsPrompt } from '../parser.js'
 
 const DEFAULT_AI_PANEL_WIDTH = 400
 const CHAT_SETTINGS_STORAGE_KEY = 'simplemind-simplechat'
-const CHAT_SHARED_SETTINGS_LS_KEY = `${CHAT_SETTINGS_STORAGE_KEY}:settings`
-const CHAT_SETTINGS_MIGRATED_KEY = 'simplemind-simplechat-settings-migrated'
+const CHAT_SHARED_AI_SETTINGS_LS_KEY = `${CHAT_SETTINGS_STORAGE_KEY}:ai-settings`
+const CHAT_SHARED_APPEARANCE_LS_KEY = `${CHAT_SETTINGS_STORAGE_KEY}:settings`
+const CHAT_AI_SETTINGS_MIGRATED_KEY = 'simplemind-simplechat-ai-settings-migrated'
 const LEGACY_DEFAULT_CHAT_BASE = 'https://api.siliconflow.cn/v1'
 const LEGACY_DEFAULT_CHAT_MODEL = 'zai-org/GLM-5.3-Flash' 
 let simpleChatRuntime = null
@@ -801,75 +802,110 @@ const ensureAiReady = async () => {
     return false
 }
 
-// —— One-time migrate legacy settings into shared CHAT_SETTINGS_STORAGE_KEY namespace ——
+// —— One-time migrate legacy settings into shared CHAT_SETTINGS_STORAGE_KEY AI namespace ——
 const scorePersistedChatSettings = (obj) =>
     (obj.rememberKey && obj.apiKey ? 8 : 0) + (obj.apiKey ? 1 : 0) + (obj.apiBaseUrl ? 4 : 0) + (obj.model ? 2 : 0)
+
+const isPlainSettingsObject = (value) =>
+    !!value && typeof value === 'object' && !Array.isArray(value)
+
+const nonEmptySettingString = (value) => String(value ?? '').trim()
 
 const parsePersistedSettingsJson = (raw) => {
     if (!raw) return null
     try {
         const parsed = JSON.parse(raw)
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+        return isPlainSettingsObject(parsed) ? parsed : null
     } catch {
         return null
     }
 }
 
-const toSharedSettingsPayload = (src) => {
+const hasMeaningfulAiSeed = (obj) =>
+    isPlainSettingsObject(obj) &&
+    (['provider', 'apiBaseUrl', 'model', 'systemPrompt', 'apiKey'].some((key) => nonEmptySettingString(obj[key])) ||
+        obj.rememberKey === true)
+
+const toSharedAiSettingsPayload = (src) => {
     const rememberKey = src.rememberKey === true
-    const payload = {
-        apiBaseUrl: String(src.apiBaseUrl || ''),
-        model: String(src.model || ''),
-        systemPrompt: String(src.systemPrompt || ''),
-        rememberKey,
+    const payload = { rememberKey }
+    for (const key of ['apiBaseUrl', 'model', 'systemPrompt']) {
+        const value = nonEmptySettingString(src[key])
+        if (value) payload[key] = value
     }
-    if (src.provider) payload.provider = src.provider
-    if (src.themeId) payload.themeId = src.themeId
-    if (src.toolStyle && typeof src.toolStyle === 'object') payload.toolStyle = src.toolStyle
-    if (rememberKey && src.apiKey) payload.apiKey = String(src.apiKey)
+    if (src.provider === 'openai' || src.provider === 'chrome-ai') payload.provider = src.provider
+    const apiKey = rememberKey ? nonEmptySettingString(src.apiKey) : ''
+    if (apiKey) payload.apiKey = apiKey
     return payload
+}
+
+const pickSharedChatSettingsSource = (store) => {
+    const shared = parsePersistedSettingsJson(store.getItem(CHAT_SHARED_APPEARANCE_LS_KEY))
+    if (hasMeaningfulAiSeed(shared)) return shared
+
+    const defaultScoped = parsePersistedSettingsJson(store.getItem('simplechat:settings'))
+    if (hasMeaningfulAiSeed(defaultScoped)) return defaultScoped
+
+    const candidates = []
+    for (let i = 0; i < store.length; i += 1) {
+        const key = store.key(i)
+        if (typeof key === 'string' && key.startsWith('simplemind-chat-') && key.endsWith(':settings')) {
+            const parsed = parsePersistedSettingsJson(store.getItem(key))
+            if (hasMeaningfulAiSeed(parsed)) candidates.push(parsed)
+        }
+    }
+    candidates.sort((a, b) => scorePersistedChatSettings(b) - scorePersistedChatSettings(a))
+    if (candidates.length) return candidates[0]
+
+    let legacy = settings.value
+    try { legacy = loadSettingsFromStorage(settings.value) || settings.value } catch {}
+    const base = nonEmptySettingString(legacy.chatApiBaseUrl).replace(/\/+$/, '')
+    const model = nonEmptySettingString(legacy.chatModel)
+    const apiKey = nonEmptySettingString(legacy.chatApiKey)
+    const rememberKey = !!legacy.chatRememberKey
+    const isDefaultOnly = base === LEGACY_DEFAULT_CHAT_BASE && model === LEGACY_DEFAULT_CHAT_MODEL && !apiKey
+    if (!isDefaultOnly && (base || model || apiKey)) {
+        return { apiBaseUrl: base, model, rememberKey, apiKey }
+    }
+    return null
+}
+
+const preserveMigratedAppearance = (store, picked) => {
+    if (!isPlainSettingsObject(picked)) return
+    const existing = parsePersistedSettingsJson(store.getItem(CHAT_SHARED_APPEARANCE_LS_KEY)) || {}
+    const next = { ...existing }
+    if (typeof picked.themeId === 'string' && picked.themeId.trim() && next.themeId === undefined) {
+        next.themeId = picked.themeId.trim()
+    }
+    if (isPlainSettingsObject(picked.toolStyle) && next.toolStyle === undefined) {
+        next.toolStyle = { ...picked.toolStyle }
+    }
+    if (next.themeId !== existing.themeId || next.toolStyle !== existing.toolStyle) {
+        store.setItem(CHAT_SHARED_APPEARANCE_LS_KEY, JSON.stringify(next))
+    }
 }
 
 const migrateSharedChatSettingsOnce = () => {
     try {
         const store = panelStorage()
-        if (!store || store.getItem(CHAT_SETTINGS_MIGRATED_KEY) === '1') return
-        if (!store.getItem(CHAT_SHARED_SETTINGS_LS_KEY)) {
-            let picked = parsePersistedSettingsJson(store.getItem('simplechat:settings'))
-            if (!picked) {
-                const candidates = []
-                for (let i = 0; i < store.length; i += 1) {
-                    const key = store.key(i)
-                    if (typeof key === 'string' && key.startsWith('simplemind-chat-') && key.endsWith(':settings')) {
-                        const parsed = parsePersistedSettingsJson(store.getItem(key))
-                        if (parsed) candidates.push(parsed)
-                    }
-                }
-                candidates.sort((a, b) => scorePersistedChatSettings(b) - scorePersistedChatSettings(a))
-                picked = candidates[0] || null
+        if (!store) return
+        if (store.getItem(CHAT_SHARED_AI_SETTINGS_LS_KEY) !== null) {
+            if (store.getItem(CHAT_AI_SETTINGS_MIGRATED_KEY) !== '1') {
+                store.setItem(CHAT_AI_SETTINGS_MIGRATED_KEY, '1')
             }
-            if (picked) {
-                store.setItem(CHAT_SHARED_SETTINGS_LS_KEY, JSON.stringify(toSharedSettingsPayload(picked)))
-            } else {
-                let legacy = settings.value
-                try { legacy = loadSettingsFromStorage(settings.value) || settings.value } catch {}
-                const base = String(legacy.chatApiBaseUrl || '').trim().replace(/\/+$/, '')
-                const model = String(legacy.chatModel || '').trim()
-                const apiKey = String(legacy.chatApiKey || '').trim()
-                const rememberKey = !!legacy.chatRememberKey
-                const isDefaultOnly = base === LEGACY_DEFAULT_CHAT_BASE && model === LEGACY_DEFAULT_CHAT_MODEL && !apiKey
-                if (!isDefaultOnly && (base || model || apiKey)) {
-                    store.setItem(CHAT_SHARED_SETTINGS_LS_KEY, JSON.stringify(toSharedSettingsPayload({
-                        apiBaseUrl: base,
-                        model,
-                        rememberKey,
-                        apiKey,
-                        systemPrompt: '',
-                    })))
-                }
-            }
+            return
         }
-        store.setItem(CHAT_SETTINGS_MIGRATED_KEY, '1')
+        if (store.getItem(CHAT_AI_SETTINGS_MIGRATED_KEY) === '1') {
+            store.setItem(CHAT_SHARED_AI_SETTINGS_LS_KEY, '{}')
+            return
+        }
+        const picked = pickSharedChatSettingsSource(store)
+        store.setItem(
+            CHAT_SHARED_AI_SETTINGS_LS_KEY,
+            JSON.stringify(picked ? toSharedAiSettingsPayload(picked) : {}),
+        )
+        store.setItem(CHAT_AI_SETTINGS_MIGRATED_KEY, '1')
+        preserveMigratedAppearance(store, picked)
     } catch (e) {
         console.warn('migrateSharedChatSettingsOnce failed:', e)
     }

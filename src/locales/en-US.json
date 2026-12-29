@@ -109,6 +109,7 @@
   "simpleChatNanoToolHint": "Built-in Gemini Nano cannot run map-editing tools and only gives text suggestions. Switch to an OpenAI-compatible provider in ⚙ to enable automatic map edits.",
   "simpleChatSend": "Send",
   "simpleChatStop": "Stop",
+  "simpleChatStopping": "Stopping…",
   "simpleChatEmptyTitle": "Start a conversation",
   "simpleChatEmptySubtitle": "Ask a question or add an image to get started"
 }
